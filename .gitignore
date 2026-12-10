@@ -1,0 +1,35 @@
+# ---- Python / 虚拟环境 ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# ---- 系统与构建缓存 ----
+.DS_Store
+Thumbs.db
+desktop_robot_edge/firmware_qring_c3_gateway/.pio/
+xiaozhi-esp32/
+
+# ---- 本地密钥、配置文件与运行态隐私数据 ----
+**/.env
+desktop_robot_edge/xiaozhi_server_overlay/data/.config.local.yaml
+desktop_robot_edge/data/
+desktop_robot_edge/models/*.onnx
+desktop_robot_edge/models/**/*.onnx
+desktop_robot_edge/firmware_prebuilt/
+desktop_robot_edge/firmware_lingshu_v5/lingshu_aura_contact_sheet.png
+
+xiaozhi-esp32-server/data/.config.yaml
+xiaozhi-esp32-server/data/.memory.yaml
+xiaozhi-esp32-server/data/bin
+xiaozhi-esp32-server/models/
+xiaozhi-esp32-server/tmp/
+xiaozhi-esp32-server/logs/
+xiaozhi-esp32-server/music/*.mp3
+xiaozhi-esp32-server/music/*.flac
+xiaozhi-esp32-server/music/*.wav
+xiaozhi-esp32-server/music/*.m4a
+xiaozhi-esp32-server/music/*.ogg
+xiaozhi-esp32-server/music/*.p3

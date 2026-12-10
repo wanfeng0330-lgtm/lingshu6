@@ -1,0 +1,41 @@
+[ 2.33s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+8
+[ 2.33s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+1 dx=+0 dy=+0
+[ 2.33s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-8
+[ 2.34s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-16
+[ 2.41s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-8
+[ 2.59s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-16
+[ 2.59s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-16
+[ 2.59s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+2 dx=+0 dy=+0
+[ 2.72s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=-2047 dy=+2047
+[ 2.95s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+0
+[ 3.02s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+50 dy=-100
+[ 3.08s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+0
+[ 7.36s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+1 dx=+0 dy=+0
+[ 7.36s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+2 dx=+0 dy=+0
+[ 8.92s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+1 dx=+0 dy=+0
+[ 8.92s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+2 dx=+0 dy=+0
+[11.27s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+1 dx=+0 dy=+0
+[11.27s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+2 dx=+0 dy=+0
+[19.34s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+8
+[19.34s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+1 dx=+0 dy=+0
+[19.41s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-8
+[19.45s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-24
+[19.50s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-16
+[19.53s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-16
+[19.62s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+2 dx=+0 dy=+0
+[19.81s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=-2047 dy=+2047
+[19.89s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+0
+[19.98s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+50 dy=-100
+[20.12s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+0
+[21.78s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=-8
+[21.84s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+1 dx=+0 dy=+0
+[21.88s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+8
+[21.97s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+8
+[22.02s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+32
+[22.06s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+16
+[22.19s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+2 dx=+0 dy=+0
+[22.33s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=-2047 dy=+2047
+[22.42s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+0
+[22.55s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+50 dy=-100
+[22.64s] COL01_MOUSE | flags=0x00 btn=0x0000 wheel=+0 dx=+0 dy=+0
+=== R08_1B01 专属抓取结束，共捕获 40 条纯电容触控帧 ===

@@ -1,0 +1,1692 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>灵枢智护 V5.2 · 私有智控台 (对标 xiaozhi.me)</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --sidebar: #ffffff;
+    --card: #ffffff;
+    --border: #e5eaf0;
+    --text: #182230;
+    --muted: #64748b;
+    --primary: #2563eb;
+    --primary-soft: #eff6ff;
+    --teal: #0d9488;
+    --teal-soft: #f0fdfa;
+    --green: #16a34a;
+    --green-soft: #dcfce7;
+    --amber: #d97706;
+    --amber-soft: #fef3c7;
+    --red: #dc2626;
+    --red-soft: #fee2e2;
+    --radius: 14px;
+    --shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); display: flex; min-height: 100vh;
+  }
+  .sidebar {
+    width: 256px; background: var(--sidebar); border-right: 1px solid var(--border);
+    padding: 20px 14px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh;
+    user-select: none; -webkit-user-select: none;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; padding: 4px 10px 18px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+  .brand-logo {
+    width: 38px; height: 38px; border-radius: 11px;
+    background: linear-gradient(135deg, #2563eb, #0d9488);
+    color: #fff; font-weight: 800; font-size: 18px; display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+  }
+  .brand h1 { font-size: 16px; font-weight: 700; line-height: 1.2; }
+  .brand small { font-size: 11px; color: var(--muted); }
+  .nav-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 13px; border-radius: 10px; color: #334155; font-size: 14px; font-weight: 500;
+    cursor: pointer; margin-bottom: 4px; transition: all 0.15s; border: none; background: transparent; width: 100%; text-align: left;
+  }
+  .nav-item:hover { background: #f8fafc; color: var(--primary); }
+  .nav-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .nav-badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #eef2f7; color: #475569; font-weight: 600; }
+  .nav-item.active .nav-badge { background: #dbeafe; color: #1d4ed8; }
+  .sidebar-footer { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); line-height: 1.75; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .dot.on { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+  .dot.off { background: #94a3b8; }
+
+  .main { flex: 1; padding: 22px 28px; max-width: 1320px; min-width: 0; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+  .topbar h2 { font-size: 21px; font-weight: 700; }
+  .topbar-sub { font-size: 13px; color: var(--muted); margin-top: 3px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: #fff; }
+  .pill.green { background: var(--green-soft); color: #15803d; border-color: #bbf7d0; }
+  .pill.yellow { background: var(--amber-soft); color: #b45309; border-color: #fde68a; }
+  .pill.red { background: var(--red-soft); color: #b91c1c; border-color: #fecaca; }
+
+  .section { display: none; }
+  .section.active { display: block; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; margin-bottom: 18px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); margin-bottom: 18px; }
+  .card-title { font-size: 15px; font-weight: 700; margin-bottom: 13px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .kpi-val { font-size: 25px; font-weight: 800; letter-spacing: -0.5px; }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 5px; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 14px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid transparent; transition: all 0.15s; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-teal { background: var(--teal); color: #fff; }
+  .btn-teal:hover { background: #0f766e; }
+  .btn-outline { background: #fff; border-color: #cbd5e1; color: #334155; }
+  .btn-outline:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .btn-danger { background: var(--red-soft); color: #b91c1c; border-color: #fecaca; }
+  .btn-danger:hover { background: #fecaca; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  input[type="text"], select, textarea {
+    width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 9px; font-size: 13px; color: var(--text); background: #fff; font-family: inherit;
+  }
+  textarea { resize: vertical; line-height: 1.6; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
+
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .field label { display: block; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 6px; }
+
+  /* Chips for persona tags */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    padding: 6px 12px; border-radius: 99px; font-size: 12px; font-weight: 600;
+    border: 1.5px solid #cbd5e1; background: #fff; color: #475569; cursor: pointer; transition: all 0.15s;
+    user-select: none;
+  }
+  .chip.selected { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+
+  .voice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 12px; }
+  .voice-card { border: 1.5px solid var(--border); border-radius: 12px; padding: 13px; background: #fff; display: flex; flex-direction: column; gap: 8px; }
+  .voice-card.active { border-color: var(--primary); background: #f8fbff; box-shadow: 0 0 0 3px rgba(37,99,235,0.1); }
+  .voice-tag { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--teal-soft); color: var(--teal); font-weight: 600; }
+
+  .list-item {
+    border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    margin-bottom: 10px; background: #fafcff; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  }
+  .list-item.flash-new { border-color: var(--green); background: #f0fdf4; animation: flashIn 0.8s ease; }
+  @keyframes flashIn { 0% { transform: translateY(-6px); opacity: 0.3; background: #bbf7d0; } 100% { transform: translateY(0); opacity: 1; background: #f0fdf4; } }
+
+  /* Live chat stream */
+  .chat-box { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px; }
+  .chat-msg { padding: 10px 14px; border-radius: 12px; font-size: 13px; line-height: 1.55; max-width: 92%; }
+  .chat-msg.user { align-self: flex-end; background: #eff6ff; border: 1px solid #bfdbfe; }
+  .chat-msg.assistant { align-self: flex-start; background: #f8fafc; border: 1px solid var(--border); }
+  .chat-meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .hit-box { border-left: 4px solid var(--teal); background: #f8fafc; padding: 10px 14px; border-radius: 0 8px 8px 0; margin-bottom: 10px; font-size: 13px; line-height: 1.6; }
+  .rec-pulse { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--red); animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(1.3); } }
+  .bar-bg { height: 8px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .bar-fill { height: 100%; background: linear-gradient(90deg, #2563eb, #0d9488); transition: width 0.3s; }
+  code.inline { background: #f1f5f9; padding: 2px 6px; border-radius: 5px; font-size: 12px; color: #0f172a; }
+
+  .toast {
+    position: fixed; right: 24px; bottom: 24px; z-index: 9999;
+    background: #0f172a; color: #fff; padding: 11px 18px; border-radius: 10px;
+    font-size: 13px; font-weight: 500; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+    opacity: 0; transform: translateY(12px); transition: all 0.2s; pointer-events: none; max-width: 420px;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">灵</div>
+      <div>
+        <h1>灵枢智护智控台</h1>
+        <small>V5.2 零重启热更新 · 对标 xiaozhi.me</small>
+      </div>
+    </div>
+    <button class="nav-item active" onclick="switchTab('overview', this)">
+      <span>📊 设备、体征与实时对话</span><span class="nav-badge" id="nav-dev-cnt">0 在线</span>
+    </button>
+    <button class="nav-item" onclick="switchTab('qring', this)">
+      <span>💍 QRing 全天健康</span><span class="nav-badge" id="nav-qring-cnt">每半小时</span>
+    </button>
+    <button class="nav-item" onclick="switchTab('voices', this)">
+      <span>🎭 角色人设与多种声线</span><span class="nav-badge">热更新</span>
+    </button>
+    <button class="nav-item" onclick="switchTab('voiceprint', this)">
+      <span>🗣️ 声纹识别（历史语音直录）</span><span class="nav-badge" id="nav-vp-cnt">0 人</span>
+    </button>
+    <button class="nav-item" onclick="switchTab('memory', this)">
+      <span>🧠 长期记忆（对话自动推送）</span><span class="nav-badge" id="nav-mem-cnt">0 条</span>
+    </button>
+    <button class="nav-item" onclick="switchTab('kb', this)">
+      <span>📚 开源中医知识库 RAG</span><span class="nav-badge" id="nav-kb-cnt">0 块</span>
+    </button>
+    <div class="sidebar-footer">
+      <div><span class="dot on" id="dot-sse"></span>SSE 实时推送：<span id="sse-status">连接中...</span></div>
+      <div><span class="dot on"></span>中枢/小智：<code class="inline">:8002 / :8001</code></div>
+      <div><span class="dot" id="dot-esp"></span>ESP32-S3：<span id="side-esp-status">待命监听中</span></div>
+      <div style="margin-top:8px;font-size:11px;color:#94a3b8;">全本地隐私优先 · 零重启热生效 · 零 Docker</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <h2 id="page-title">设备、体征与实时对话</h2>
+        <div class="topbar-sub">实时查看 ESP32-S3 语音对话、自动抽取的长期记忆、QRing 生命体征与 RASC 2.0 确定性安全护栏</div>
+      </div>
+      <div class="row">
+        <span class="pill" id="top-rasc-pill">🛡️ RASC: 加载中</span>
+        <span class="pill" id="top-voice-pill">🎙️ 声线: 加载中</span>
+        <button class="btn btn-outline btn-sm" onclick="refreshAll()">🔄 刷新</button>
+      </div>
+    </div>
+    <div id="sos-banner" style="display:none;margin-bottom:16px;padding:14px 18px;border-radius:14px;background:linear-gradient(135deg,#dc2626,#991b1b);color:#fff;box-shadow:0 6px 24px rgba(220,38,38,0.35);align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:16px;font-weight:800;">🚨 收到指环纯电容三击紧急呼救！</div>
+        <div id="sos-banner-text" style="font-size:13px;opacity:0.95;margin-top:3px;">正在唤醒小灵播报求助提醒...</div>
+      </div>
+      <button class="btn btn-sm" style="background:#fff;color:#b91c1c;font-weight:700;" onclick="simAction('/api/sos/cancel');document.getElementById('sos-banner').style.display='none';">✅ 误触取消报警</button>
+    </div>
+
+    <!-- 1. OVERVIEW + LIVE CHAT -->
+    <section id="tab-overview" class="section active">
+      <div class="grid-4">
+        <div class="card">
+          <div class="kpi-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>💍 QRing 实时体征</span>
+            <button class="btn btn-outline btn-sm" id="btn-measure-ring" style="padding:2px 8px;font-size:11px;" onclick="measureRingNow()">测真机</button>
+          </div>
+          <div class="kpi-val" id="kpi-hr">-- <span style="font-size:14px;font-weight:500;">bpm</span></div>
+          <div class="kpi-sub" id="kpi-spo2">血氧 --% · 状态 --</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">📡 24GHz 存在雷达</div>
+          <div class="kpi-val" id="kpi-radar">-- <span style="font-size:14px;font-weight:500;">cm</span></div>
+          <div class="kpi-sub" id="kpi-sedentary">连续静坐 -- 分钟</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">🛡️ RASC 2.0 确定性护栏</div>
+          <div class="kpi-val" id="kpi-rasc">GREEN</div>
+          <div class="kpi-sub" id="kpi-rasc-desc">等待数据...</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">🤖 在线 ESP32-S3 设备</div>
+          <div class="kpi-val" id="kpi-esp-cnt">0 台</div>
+          <div class="kpi-sub" id="kpi-esp-info">按 BOOT 键或喊 Hi,ESP 唤醒建连</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>💬 ESP32-S3 实时对话记录（可回放原声 & 一键录声纹）</span>
+            <button class="btn btn-outline btn-sm" onclick="clearChat()">清空记录</button>
+          </div>
+          <div class="chat-box" id="live-chat-box">
+            <div style="color:var(--muted);font-size:13px;">对着 ESP32-S3 说话后，您的原声文字、声纹标签、可试听录音和 AI 回复会实时出现在这里...</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">📢 主动语音播报 & 居家外设 / 场景演练</div>
+          <textarea id="speak-text" rows="2" placeholder="输入想让桌面机器人立刻播报的话...">您好，我是灵枢智护，刚刚同步到您指环心率平稳，记得多喝温水哦！</textarea>
+          <div class="row" style="margin-top:8px;margin-bottom:12px;">
+            <select id="speak-halo" style="width:165px;">
+              <option value="warm_white">暖白光环（日常）</option>
+              <option value="cyan">青蓝光环（聆听）</option>
+              <option value="amber">琥珀光环（黄灯提醒）</option>
+              <option value="red_flash">红闪光环（紧急告警）</option>
+            </select>
+            <button class="btn btn-primary btn-sm" onclick="sendSpeakTest()">🚀 推送到 ESP32 喇叭</button>
+          </div>
+          <div class="row" style="margin-bottom:14px;">
+            <button class="btn btn-teal btn-sm" onclick="simAction('/api/simulate/arrival?heart_rate_bpm=76&spo2_pct=98')">🚪 推门迎宾</button>
+            <button class="btn btn-outline btn-sm" onclick="simVitals(76, 98)">💚 绿灯正常</button>
+            <button class="btn btn-danger btn-sm" onclick="simVitals(132, 91)">🚨 红灯拦截(HR=132)</button>
+            <button class="btn btn-danger btn-sm" onclick="simRingSos()">💍 指环三击报警</button>
+            <button class="btn btn-outline btn-sm" onclick="simAction('/api/sos/cancel')">✅ 取消报警</button>
+          </div>
+          <div id="devices-list"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🎵 本地音乐库（ESP32-S3 语音点歌 / 兼容洛雪音乐 LX Music 下载目录）</span>
+          <div class="row">
+            <span style="font-size:12px;color:var(--muted);" id="music-count-badge">加载中...</span>
+            <label class="btn btn-teal btn-sm" style="cursor:pointer;">
+              📤 上传歌曲 (.mp3/.flac/.wav)
+              <input type="file" accept=".mp3,.wav,.flac,.m4a,.ogg" style="display:none;" onchange="uploadMusicFile(this)" />
+            </label>
+            <button class="btn btn-outline btn-sm" onclick="loadMusicList()">🔄 刷新曲库</button>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+          💡 <b>配合洛雪音乐（LX Music）最省事用法</b>：在洛雪音乐「设置 → 下载设置」里把下载路径改成 <code class="inline">D:\Lingshu\xiaozhi-esp32-server\music</code>，在洛雪里点下载的歌 <b>5 秒后</b>对着小智喊歌名就能直接从 ESP32 喇叭播出来！播放中按一下 <b>BOOT</b> 键可立刻切停。
+        </div>
+        <div id="music-list"></div>
+      </div>
+    </section>
+
+    <!-- 2. STRUCTURED ROLE PROMPT + VOICES (ZERO-RESTART HOT RELOAD) -->
+    <section id="tab-voices" class="section">
+      <div class="card">
+        <div class="card-title">
+          <span>🔥 结构化角色与提示词配置（人设标签 · 互动方式 · 语言风格 · 零重启热生效！）</span>
+          <div class="row" id="preset-btns"></div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label>角色昵称（对话称呼，不影响离线唤醒词）</label>
+            <input type="text" id="p-name" placeholder="例如：灵枢智护 / 小灵" oninput="updatePromptPreview()" />
+          </div>
+          <div class="field">
+            <label>主对话大模型（支持热切换零重启）</label>
+            <select id="cfg-llm"></select>
+          </div>
+          <div class="field">
+            <label>互动方式（决定交流节奏与引导习惯）</label>
+            <select id="p-interaction" onchange="updatePromptPreview()"></select>
+          </div>
+          <div class="field">
+            <label>语言风格（决定口吻与表达温度）</label>
+            <select id="p-language" onchange="updatePromptPreview()"></select>
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:14px;">
+          <label>人设标签（点击多选，也可输入自定义标签回车添加）</label>
+          <div class="chips" id="persona-chips"></div>
+          <div class="row" style="margin-top:8px;">
+            <input type="text" id="custom-tag-input" style="max-width:240px;" placeholder="输入自定义标签后点添加..." onkeydown="if(event.key==='Enter')addCustomTag()" />
+            <button class="btn btn-outline btn-sm" onclick="addCustomTag()">➕ 添加标签</button>
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:12px;">
+          <label>角色背景介绍</label>
+          <textarea id="p-intro" rows="3" oninput="updatePromptPreview()"></textarea>
+        </div>
+
+        <details open style="margin-bottom:14px;">
+          <summary style="font-size:13px;font-weight:600;color:var(--primary);cursor:pointer;margin-bottom:8px;">
+            完整 System Prompt 预览与自由精修（上方结构化选项自动合成，也可直接粘贴/编辑完整 Prompt 热生效）
+          </summary>
+          <div class="field" style="margin-bottom:10px;">
+            <label>核心安全与工具调用铁律</label>
+            <textarea id="p-rules" rows="3" oninput="updatePromptPreview()"></textarea>
+          </div>
+          <div class="field">
+            <label>当前将热更新下发的完整 System Prompt（支持直接编辑）</label>
+            <textarea id="p-preview" rows="8" oninput="promptManuallyEdited = true"></textarea>
+          </div>
+        </details>
+
+        <div class="row">
+          <button class="btn btn-primary" onclick="saveAndHotReloadPrompt()">🔥 保存并热更新（零重启立刻生效）</button>
+          <span id="hot-reload-badge" style="font-size:12px;color:var(--green);font-weight:600;"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🎙️ 旗舰超拟人声线与方言（15 款 Qwen3-TTS-Flash 真人大模型 + 3 款 Edge 免费兜底 · 网页试听 & 零断连热切换）</span>
+          <span style="font-size:12px;color:var(--muted);">对着机器说「换成北京话 / 四川话 / 粤语 / 十三 / 东北话」同样立刻生效</span>
+        </div>
+        <div class="voice-grid" id="voice-grid"></div>
+        <audio id="preview-audio" style="display:none;"></audio>
+      </div>
+    </section>
+
+    <!-- 3. VOICEPRINT (OFFICIAL XIAOZHI.ME FLOW: DIRECT FROM RECENT ESP32 UTTERANCES!) -->
+    <section id="tab-voiceprint" class="section">
+      <div class="card">
+        <div class="card-title">
+          <span>✨ 方式一（推荐 · xiaozhi.me 同款）：直接用刚才对 ESP32-S3 说的话录入声纹</span>
+          <button class="btn btn-outline btn-sm" onclick="loadUtterances()">🔄 刷新最近语音</button>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:12px;">
+          与官方小智控制台完全一致：<b>先对 ESP32-S3 说一句清晰的话 → 在下方试听确认是单人语音 → 填姓名与身份描述 → 点「一键录入声纹」</b>。<br/>
+          💡 <b>灵敏度翻倍技巧</b>：同一个人填<b>相同姓名</b>，连续挑 <b>2~3 条清晰原声</b> 点一键录入，系统会自动融合多条样本；默认推荐阈值 <b>0.52</b>（未录入声纹的陌生人将判定为「未知说话人」并直接回答不认识）。
+        </div>
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div class="field">
+            <label>1. 选择刚才在 ESP32-S3 上说的历史语音</label>
+            <select id="vp-utt-select"></select>
+          </div>
+          <div class="field">
+            <label>2. 说话人姓名（如：万菲 / 张奶奶 / 爸爸）</label>
+            <input type="text" id="vp-utt-name" placeholder="填写称呼，小智认出后会自动这么称呼" />
+          </div>
+          <div class="field">
+            <label>3. 身份与关系描述（帮助大模型理解关系）</label>
+            <input type="text" id="vp-utt-desc" placeholder="例如：我是万菲，这台设备的主人，平时喜欢中医养生" />
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:12px;">
+          <button class="btn btn-outline" onclick="playSelectedUtterance()">▶ 试听选中的原声</button>
+          <button class="btn btn-primary" onclick="registerFromSelectedUtterance()">✨ 用这段语音一键录入声纹</button>
+          <div class="row" style="margin-left:auto;font-size:12px;color:var(--muted);">
+            识别阈值：<input type="text" id="vp-threshold" style="width:62px;padding:5px 8px;" value="0.52" />
+            <button class="btn btn-outline btn-sm" onclick="saveVPThreshold()">热保存阈值</button>
+          </div>
+        </div>
+        <div id="vp-recent-list"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">👥 已注册声纹家庭成员（热同步至小智后端）</div>
+          <div id="vp-speakers-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">🎙️ 方式二（补充）：电脑麦克风直录 / WAV 上传 & 识别测试</div>
+          <div class="row" style="margin-bottom:10px;">
+            <input type="text" id="vp-name" placeholder="姓名" style="flex:1;" />
+            <input type="text" id="vp-desc" placeholder="身份描述" style="flex:1.3;" />
+          </div>
+          <div class="row" style="margin-bottom:12px;">
+            <button class="btn btn-outline btn-sm" id="btn-vp-rec" onclick="recordAndRegisterVP()">🎙️ 电脑麦录 5 秒注册</button>
+            <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+              📂 上传 WAV <input type="file" accept=".wav,audio/wav" style="display:none;" onchange="uploadVP(this)" />
+            </label>
+            <button class="btn btn-teal btn-sm" id="btn-vp-test" onclick="recordAndIdentifyVP()">🔍 电脑麦 3 秒测试识别</button>
+          </div>
+          <div id="vp-rec-status" style="font-size:12px;color:var(--primary);margin-bottom:8px;"></div>
+          <div id="vp-test-result"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. MEMORY (AUTO-EXTRACTED + REAL-TIME SSE PUSH) -->
+    <section id="tab-memory" class="section">
+      <div class="card">
+        <div class="card-title">
+          <span>✨ 对话自动记忆 + 手动补充（日常聊天说到姓名/过敏/用药/症状/习惯，后台自动提炼并实时弹出！）</span>
+        </div>
+        <div class="row">
+          <select id="mem-kind" style="width:155px;">
+            <option value="allergy">过敏与禁忌</option>
+            <option value="medication">用药提醒</option>
+            <option value="constitution">中医体质</option>
+            <option value="condition">慢病与症状</option>
+            <option value="preference">生活习惯偏好</option>
+            <option value="family">家属与联系人</option>
+            <option value="fact" selected>健康事实</option>
+          </select>
+          <input type="text" id="mem-content" style="flex:1;" placeholder="也可在此手动输入，例如：对青霉素过敏；每晚8点吃半片氨氯地平" onkeydown="if(event.key==='Enter')addMemory()" />
+          <button class="btn btn-primary" onclick="addMemory()">💾 写入并热同步</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>📌 桌面机器人长期记忆（SSE 实时推送 · 自动注入每次对话）</span>
+            <span style="font-size:11px;color:var(--green);font-weight:600;">🟢 实时监听中</span>
+          </div>
+          <div id="edge-mem-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">🏥 同步自既有主平台 <code class="inline">lingshu.db</code> 问诊长期记忆</div>
+          <div id="db-mem-list" style="max-height:380px;overflow-y:auto;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>💬 小智后端会话归档摘要 (<code class="inline">data/.memory.yaml</code>)</span>
+          <button class="btn btn-danger btn-sm" onclick="clearXzMemory()">🗑️ 清空会话摘要</button>
+        </div>
+        <pre id="xz-mem-pre" style="background:#f8fafc;padding:12px;border-radius:10px;font-size:12px;overflow:auto;max-height:200px;border:1px solid var(--border);"></pre>
+      </div>
+    </section>
+
+    <!-- 5. KNOWLEDGE BASE RAG -->
+    <section id="tab-kb" class="section">
+      <div class="card">
+        <div class="card-title">🔎 本地开源中医知识库 RAG 实时召回测试（毫秒级零 Docker）</div>
+        <div class="row">
+          <input type="text" id="kb-query" style="flex:1;" placeholder="试试搜：失眠按什么穴位 / 阳虚体质吃什么 / 高血压能热敷吗 / 八段锦" value="阳虚体质怕冷怎么调理" onkeydown="if(event.key==='Enter')searchKB()" />
+          <button class="btn btn-teal" onclick="searchKB()">🔍 测试召回</button>
+        </div>
+        <div id="kb-hits" style="margin-top:14px;"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>📁 已入库中医与康养文档</span>
+            <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+              📤 上传 .md/.txt <input type="file" accept=".md,.txt,.csv,.json" style="display:none;" onchange="uploadKB(this)" />
+            </label>
+          </div>
+          <div id="kb-doc-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">✏️ 文档在线编辑 / 新建知识条目</div>
+          <input type="text" id="kb-edit-name" placeholder="文件名，例如：06_家常用药说明.md" style="margin-bottom:10px;" />
+          <textarea id="kb-edit-content" rows="12" placeholder="输入 Markdown 格式知识，保存后 0.1 秒内热重建检索索引..."></textarea>
+          <div class="row" style="margin-top:10px;">
+            <button class="btn btn-primary" onclick="saveKBDoc()">💾 保存并热重建索引</button>
+            <button class="btn btn-outline" onclick="clearKBEditor()">清空新建</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1.5 QRING APP-STYLE 24H HEALTH DASHBOARD -->
+    <section id="tab-qring" class="section">
+      <div class="card" style="background:linear-gradient(135deg,#0f172a 0%,#132a3e 60%,#0f3d3e 100%);color:#f8fafc;border:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+          <div>
+            <div style="font-size:18px;font-weight:700;display:flex;align-items:center;gap:8px;">
+              <span>💍 QRing R08_1B01 全天健康档案</span>
+              <span id="qh-conn-badge" style="font-size:11px;padding:3px 9px;border-radius:99px;background:rgba(16,185,129,0.22);color:#6ee7b7;border:1px solid rgba(110,231,183,0.35);">同步中...</span>
+            </div>
+            <div id="qh-auto-banner" style="font-size:12px;color:#cbd5e1;margin-top:6px;">
+              指环硬件离线 30 分钟自动记录：检测中...
+            </div>
+          </div>
+          <div class="row" style="flex-wrap:wrap;">
+            <select id="qh-date-select" onchange="loadQringHistory(this.value)" style="padding:7px 10px;border-radius:9px;border:1px solid rgba(255,255,255,0.25);background:rgba(15,23,42,0.7);color:#fff;font-size:13px;"></select>
+            <button class="btn btn-sm" style="background:#0ea5e9;color:#fff;" id="btn-qh-sync" onclick="syncRingCacheNow()">🔄 同步指环缓存</button>
+            <button class="btn btn-sm" style="background:#10b981;color:#fff;" onclick="measureRingNow()">💓 立即实测</button>
+          </div>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px;">
+          <div style="color:#94a3b8;">
+            📶 蓝牙双端共存模式（解决指环单连接限制）：<b id="qh-mode-label" style="color:#38bdf8;">加载中</b>
+          </div>
+          <div class="row" style="flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btn-mode-stay" style="background:rgba(255,255,255,0.12);color:#e2e8f0;border:1px solid rgba(255,255,255,0.2);" onclick="setBleMode('stay')">🏠 居家常连守护（三击秒报警）</button>
+            <button class="btn btn-sm" id="btn-mode-burst" style="background:rgba(255,255,255,0.12);color:#e2e8f0;border:1px solid rgba(255,255,255,0.2);" onclick="setBleMode('burst')">🔄 短连共享（每30分同步后释放给手机）</button>
+            <button class="btn btn-sm" style="background:rgba(251,191,36,0.18);color:#fde68a;border:1px solid rgba(251,191,36,0.35);" onclick="setBleMode('release')">📱 临时让出蓝牙 60 秒给手机 App</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Heart Rate 24h Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>❤️ 全天心率曲线（每 30 分钟 · 48 时段）</span>
+            <span id="qh-hr-stats" style="font-size:12px;color:#e11d48;font-weight:600;">均值 -- · 最高 -- · 最低 --</span>
+          </div>
+          <div id="qh-hr-chart" style="width:100%;min-height:190px;"></div>
+        </div>
+
+        <!-- SpO2 24h Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>🩸 全天血氧饱和度 SpO₂（每 30 分钟）</span>
+            <span id="qh-spo2-stats" style="font-size:12px;color:#0284c7;font-weight:600;">均值 --% · 最低 --%</span>
+          </div>
+          <div id="qh-spo2-chart" style="width:100%;min-height:190px;"></div>
+        </div>
+
+        <!-- Steps & Activity Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>👟 今日计步与热量消耗（每 30 分钟）</span>
+            <span id="qh-steps-stats" style="font-size:12px;color:#059669;font-weight:600;">0 步 · 0 kcal · 0.00 km</span>
+          </div>
+          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+            <div id="qh-steps-ring" style="width:128px;height:128px;flex-shrink:0;"></div>
+            <div id="qh-steps-chart" style="flex:1;min-width:220px;min-height:165px;"></div>
+          </div>
+        </div>
+
+        <!-- Sleep Stages Hypnogram Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>🌙 夜间睡眠分期报告（仿 QRing App）</span>
+            <span id="qh-sleep-stats" style="font-size:12px;color:#6366f1;font-weight:600;">待同步夜间佩戴睡眠</span>
+          </div>
+          <div id="qh-sleep-chart" style="width:100%;min-height:165px;"></div>
+        </div>
+      </div>
+
+      <div class="card" style="padding:13px 18px;font-size:12px;color:var(--muted);">
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <span id="qh-cache-diag">🔍 指环 Flash 离线缓存同步诊断：等待数据...</span>
+          <span>💡 说明：指环内置 Flash 离线缓存（约存 7 天），断开蓝牙佩戴期间仍会按 30 分钟自动测心率/血氧/计步/睡眠，连上 ESP32-C3 后自动补传至本页。</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+let state = { settings: null, snapshot: null, rasc: null };
+let selectedTags = [];
+let allTagOptions = [];
+let recentUtterances = [];
+let latestMemFlashId = null;
+let promptManuallyEdited = false;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.remove('show'), 3400);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function switchTab(id, btn) {
+  document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + id).classList.add('active');
+  if (btn) btn.classList.add('active');
+  const titles = {
+    overview: '设备、体征与实时对话',
+    qring: 'QRing 全天健康档案（每半小时 · 仿 QRing App）',
+    voices: '角色人设与多种声线（零重启热更新）',
+    voiceprint: '离线声纹识别（支持历史语音一键录入）',
+    memory: '长期健康记忆档案（对话自动抽取 · SSE 实时推送）',
+    kb: '本地开源中医知识库 RAG'
+  };
+  document.getElementById('page-title').textContent = titles[id] || '';
+  if (id === 'qring') loadQringHistory();
+  if (id === 'kb') loadKB();
+  if (id === 'memory') loadMemories();
+  if (id === 'voiceprint') { loadVoiceprints(); loadUtterances(); }
+}
+
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+// ==================== SSE REAL-TIME STREAM ====================
+function initSSE() {
+  const es = new EventSource('/api/events/stream');
+  es.addEventListener('connected', () => {
+    document.getElementById('dot-sse').className = 'dot on';
+    document.getElementById('sse-status').textContent = '实时在线';
+  });
+  es.onerror = () => {
+    document.getElementById('dot-sse').className = 'dot off';
+    document.getElementById('sse-status').textContent = '重连中...';
+  };
+  es.addEventListener('utterance', (e) => {
+    const utt = JSON.parse(e.data);
+    recentUtterances.unshift(utt);
+    renderUtterances();
+    toast(`🎙️ 收到新语音（${utt.speaker_name}）：${utt.text.slice(0, 24)}`);
+  });
+  es.addEventListener('chat', (e) => {
+    const msg = JSON.parse(e.data);
+    appendChatBubble(msg);
+  });
+  es.addEventListener('memory_added', (e) => {
+    const item = JSON.parse(e.data);
+    latestMemFlashId = item.id;
+    toast(`🧠 记忆实时入库 [${item.kind_label}]：${item.content}`);
+    loadMemories();
+  });
+  es.addEventListener('memory_deleted', () => loadMemories());
+  es.addEventListener('voiceprint_upd', () => { loadVoiceprints(); loadUtterances(); });
+  es.addEventListener('settings_upd', () => refreshOverview());
+  es.addEventListener('rasc_upd', () => refreshOverview());
+  es.addEventListener('ring_touch', (e) => {
+    const ev = JSON.parse(e.data);
+    toast(ev.msg || `💍 指环触控: ${ev.gesture}`);
+    refreshOverview();
+  });
+  es.addEventListener('health_history_upd', () => {
+    loadQringHistory(currentQringDate);
+  });
+  es.addEventListener('proactive_alert', (e) => {
+    const ev = JSON.parse(e.data);
+    const b = document.getElementById('sos-banner');
+    if (ev.halo_mode === 'red_flash') {
+      if (b) {
+        document.getElementById('sos-banner-text').textContent = `${ev.text}（${ev.delivered ? 'ESP32-S3 已语音播报' : '已触发唤醒'}）`;
+        b.style.display = 'flex';
+      }
+      toast('🚨 ' + ev.text);
+    } else if (ev.event_type === 'ring_sos_cancelled') {
+      if (b) b.style.display = 'none';
+      toast('✅ ' + ev.text);
+    }
+  });
+}
+
+// ==================== OVERVIEW & CHAT ====================
+async function refreshOverview() {
+  const d = await api('/api/console/settings');
+  state = d;
+  const q = d.snapshot.qring;
+  const r = d.snapshot.radar;
+  const rasc = d.rasc;
+
+  const batTxt = q.battery_pct != null ? `电量 ${q.battery_pct}%` : '电量 --';
+  const touchTxt = q.source === 'esp32_c3_gateway'
+    ? 'C3纯电容触控'
+    : (d.qring_runtime?.touch_daemon_active ? 'PC触控监听中' : '触控待命');
+  const srcMap = { esp32_c3_gateway: 'ESP32-C3微网关', winrt_ble_live: '真机直连', ble_live: '蓝牙直连', simulated: '模拟演练', uninitialized: '待同步' };
+  document.getElementById('kpi-hr').innerHTML = `${q.heart_rate_bpm ?? '--'} <span style="font-size:14px;font-weight:500;">bpm</span>`;
+  document.getElementById('kpi-spo2').textContent = `血氧 ${q.spo2_pct ?? '--'}% · ${batTxt} · ${srcMap[q.source] || q.source} · ${touchTxt}`;
+  document.getElementById('kpi-radar').innerHTML = r.online
+    ? `${r.presence ? r.distance_cm : '--'} <span style="font-size:14px;font-weight:500;">cm</span>`
+    : `<span style="font-size:18px;color:var(--muted);">未接硬件</span>`;
+  document.getElementById('kpi-sedentary').textContent = r.online
+    ? `${r.presence ? '有人 (' + r.target_state + ')' : '无人'} · 连续静坐 ${r.sedentary_minutes} 分钟`
+    : '雷达未接入（模型已自动屏蔽，不会误问）';
+
+  const rascEl = document.getElementById('kpi-rasc');
+  rascEl.textContent = rasc.level;
+  rascEl.style.color = rasc.level === 'GREEN' ? '#16a34a' : rasc.level === 'YELLOW' ? '#d97706' : '#dc2626';
+  document.getElementById('kpi-rasc-desc').textContent = rasc.summary;
+
+  const pill = document.getElementById('top-rasc-pill');
+  pill.textContent = `🛡️ RASC: ${rasc.level}`;
+  pill.className = 'pill ' + rasc.level.toLowerCase();
+  document.getElementById('top-voice-pill').textContent = `🎙️ ${d.settings.active_voice_info.name}`;
+
+  const devs = d.online_devices || [];
+  document.getElementById('kpi-esp-cnt').textContent = `${devs.length} 台`;
+  document.getElementById('nav-dev-cnt').textContent = `${devs.length} 在线`;
+  document.getElementById('kpi-esp-info').textContent = devs.length
+    ? `${devs[0].device_id} (${devs[0].client_ip}) · ${devs[0].llm_model || ''}`
+    : '待命监听中，按 BOOT 键或喊 Hi,ESP 唤醒';
+  document.getElementById('dot-esp').className = 'dot ' + (devs.length ? 'on' : 'off');
+  document.getElementById('side-esp-status').textContent = devs.length ? `在线 (${devs[0].client_ip})` : '待命监听中';
+
+  document.getElementById('nav-kb-cnt').textContent = `${d.kb_summary.chunks} 块`;
+  document.getElementById('nav-vp-cnt').textContent = `${d.voiceprint_summary.count} 人`;
+
+  const hd = d.snapshot.home_devices;
+  const badge = (onl) => onl
+    ? '<span style="font-size:11px;color:#16a34a;font-weight:600;margin-left:6px;">● 已在线</span>'
+    : '<span style="font-size:11px;color:#94a3b8;font-weight:600;margin-left:6px;">○ 未接硬件(模型已屏蔽)</span>';
+  document.getElementById('devices-list').innerHTML = `
+    <div class="list-item">
+      <div><b>🔥 ${hd.heating_belt.name}</b>${badge(hd.heating_belt.online)}<div style="font-size:12px;color:var(--muted);">${hd.heating_belt.online ? (hd.heating_belt.on ? '已开启 ' + hd.heating_belt.temp_c + '℃' : '待机关闭') : '未接入，小智不会主动询问'}</div></div>
+      <div class="row">
+        <button class="btn btn-outline btn-sm" onclick="toggleDeviceOnline('heating_belt', ${!hd.heating_belt.online})">${hd.heating_belt.online ? '断开' : '演练上线'}</button>
+        ${hd.heating_belt.online ? `<button class="btn btn-primary btn-sm" onclick="toggleDevice('heating_belt','on',42)">开启 42℃</button><button class="btn btn-outline btn-sm" onclick="toggleDevice('heating_belt','off')">关闭</button>` : ''}
+      </div>
+    </div>
+    <div class="list-item">
+      <div><b>🌿 ${hd.diffuser.name}</b>${badge(hd.diffuser.online)}<div style="font-size:12px;color:var(--muted);">${hd.diffuser.online ? (hd.diffuser.on ? '开启 (' + (hd.diffuser.mode || 'gentle') + ')' : '待机关闭') : '未接入，小智不会主动询问'}</div></div>
+      <div class="row">
+        <button class="btn btn-outline btn-sm" onclick="toggleDeviceOnline('diffuser', ${!hd.diffuser.online})">${hd.diffuser.online ? '断开' : '演练上线'}</button>
+        ${hd.diffuser.online ? `<button class="btn btn-teal btn-sm" onclick="toggleDevice('diffuser','on')">开启</button><button class="btn btn-outline btn-sm" onclick="toggleDevice('diffuser','off')">关闭</button>` : ''}
+      </div>
+    </div>
+    <div class="list-item">
+      <div><b>💊 ${hd.pillbox.name}</b>${badge(hd.pillbox.online)}<div style="font-size:12px;color:var(--muted);">${hd.pillbox.online ? ('今晚服药：' + (hd.pillbox.taken_evening ? '✅ 已打卡' : '⏳ 未服药')) : '未接入，小智不会主动询问'}</div></div>
+      <div class="row">
+        <button class="btn btn-outline btn-sm" onclick="toggleDeviceOnline('pillbox', ${!hd.pillbox.online})">${hd.pillbox.online ? '断开' : '演练上线'}</button>
+        ${hd.pillbox.online ? `<button class="btn btn-outline btn-sm" onclick="toggleDevice('pillbox','mark_taken')">✅ 打卡</button>` : ''}
+      </div>
+    </div>`;
+
+  renderAgentStudio(d.settings);
+}
+
+function renderChatBubbleHtml(m) {
+  const isUser = m.role === 'user';
+  const audioBtns = (isUser && m.audio_url)
+    ? `<button class="btn btn-outline btn-sm" style="padding:2px 7px;font-size:11px;" onclick="playAudioUrl('${m.audio_url}')">▶ ${m.duration_sec || ''}s原声</button>
+       <button class="btn btn-teal btn-sm" style="padding:2px 7px;font-size:11px;" onclick="quickEnrollUtterance('${m.utterance_id}', '${esc(m.text)}')">🎙️ 录为声纹</button>`
+    : '';
+  return `<div class="chat-msg ${isUser ? 'user' : 'assistant'}">
+    <div class="chat-meta">
+      <b>${isUser ? '👤 ' + esc(m.speaker_name || '用户') : '🤖 灵枢智护'}</b>
+      <span>${esc(m.timestamp || '')}</span>
+      ${audioBtns}
+    </div>
+    <div>${esc(m.text)}</div>
+  </div>`;
+}
+
+async function loadChatHistory() {
+  const d = await api('/api/chat/history');
+  const box = document.getElementById('live-chat-box');
+  if (!d.messages.length) return;
+  box.innerHTML = d.messages.map(renderChatBubbleHtml).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function appendChatBubble(m) {
+  const box = document.getElementById('live-chat-box');
+  if (box.textContent.includes('对着 ESP32-S3 说话后')) box.innerHTML = '';
+  box.insertAdjacentHTML('beforeend', renderChatBubbleHtml(m));
+  box.scrollTop = box.scrollHeight;
+}
+
+async function clearChat() {
+  await api('/api/chat/clear', { method: 'POST' });
+  document.getElementById('live-chat-box').innerHTML = '<div style="color:var(--muted);font-size:13px;">已清空聊天记录。</div>';
+}
+
+function playAudioUrl(url) {
+  const audio = document.getElementById('preview-audio');
+  audio.src = url + '?t=' + Date.now();
+  audio.play().catch(e => toast('播放失败: ' + e.message));
+}
+
+function quickEnrollUtterance(uttId, text) {
+  const vpBtn = document.querySelectorAll('.nav-item')[2];
+  switchTab('voiceprint', vpBtn);
+  setTimeout(() => {
+    const sel = document.getElementById('vp-utt-select');
+    if (sel) sel.value = uttId;
+    document.getElementById('vp-utt-name').focus();
+    toast(`已选中语音「${text.slice(0, 18)}」，填写姓名后点一键录入声纹！`);
+  }, 150);
+}
+
+// ==================== STRUCTURED PROMPT & VOICES ====================
+let studioInitialized = false;
+function renderAgentStudio(cs) {
+  // Voices
+  document.getElementById('voice-grid').innerHTML = cs.voices.map(v => {
+    const active = v.id === cs.active_voice;
+    return `<div class="voice-card ${active ? 'active' : ''}">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b style="font-size:14px;">${v.name}</b><span class="voice-tag">${v.region}</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);">${v.style}</div>
+      <div class="row" style="margin-top:auto;padding-top:4px;">
+        <button class="btn btn-outline btn-sm" onclick="previewVoice('${v.id}', '${v.name}')">🔊 试听</button>
+        ${active ? '<span style="font-size:12px;color:var(--primary);font-weight:700;">✅ 使用中</span>'
+                 : `<button class="btn btn-primary btn-sm" onclick="selectVoice('${v.id}')">✨ 热切换</button>`}
+      </div>
+    </div>`;
+  }).join('');
+
+  if (studioInitialized) return;
+  studioInitialized = true;
+
+  // Presets
+  document.getElementById('preset-btns').innerHTML = cs.role_presets.map(p =>
+    `<button class="btn btn-outline btn-sm" onclick="applyPreset('${p.id}')">${p.label}</button>`
+  ).join('');
+
+  // Selects
+  const fillSel = (id, list, valKey, labelKey) => {
+    const el = document.getElementById(id);
+    el.innerHTML = list.map(x => `<option value="${esc(x[valKey])}">${esc(x[labelKey])}</option>`).join('');
+  };
+  fillSel('cfg-llm', cs.llms, 'id', 'label');
+  fillSel('p-interaction', cs.interaction_styles, 'id', 'label');
+  fillSel('p-language', cs.language_styles, 'id', 'label');
+
+  // Populate current profile
+  const pr = cs.prompt_profile;
+  document.getElementById('cfg-llm').value = cs.llm_module;
+  document.getElementById('p-name').value = pr.assistant_name || '灵枢智护';
+  document.getElementById('p-interaction').value = pr.interaction_style || 'warm_care';
+  document.getElementById('p-language').value = pr.language_style || 'warm_junior';
+  document.getElementById('p-intro').value = pr.character_intro || '';
+  document.getElementById('p-rules').value = pr.safety_rules || '';
+  document.getElementById('p-preview').value = cs.prompt || '';
+  document.getElementById('vp-threshold').value = cs.voiceprint_threshold ?? 0.35;
+
+  selectedTags = [...(pr.persona_tags || [])];
+  allTagOptions = Array.from(new Set([...(cs.persona_tag_options || []), ...selectedTags]));
+  renderTagChips();
+}
+
+function renderTagChips() {
+  document.getElementById('persona-chips').innerHTML = allTagOptions.map(tag => {
+    const on = selectedTags.includes(tag);
+    return `<span class="chip ${on ? 'selected' : ''}" onclick="toggleTag('${esc(tag)}')">${on ? '✓ ' : ''}${esc(tag)}</span>`;
+  }).join('');
+}
+
+function toggleTag(tag) {
+  if (selectedTags.includes(tag)) selectedTags = selectedTags.filter(t => t !== tag);
+  else selectedTags.push(tag);
+  renderTagChips();
+  updatePromptPreview();
+}
+
+function addCustomTag() {
+  const inp = document.getElementById('custom-tag-input');
+  const val = inp.value.trim();
+  if (!val) return;
+  if (!allTagOptions.includes(val)) allTagOptions.push(val);
+  if (!selectedTags.includes(val)) selectedTags.push(val);
+  inp.value = '';
+  renderTagChips();
+  updatePromptPreview();
+}
+
+async function applyPreset(presetId) {
+  const p = state.settings.role_presets.find(x => x.id === presetId);
+  if (!p) return;
+  document.getElementById('p-name').value = p.assistant_name;
+  document.getElementById('p-interaction').value = p.interaction_style;
+  document.getElementById('p-language').value = p.language_style;
+  document.getElementById('p-intro').value = p.character_intro;
+  selectedTags = [...p.persona_tags];
+  allTagOptions = Array.from(new Set([...allTagOptions, ...selectedTags]));
+  renderTagChips();
+  await updatePromptPreview();
+  if (p.voice_id) {
+    try {
+      await api('/api/console/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice_id: p.voice_id, prompt_profile: currentPromptProfile() })
+      });
+      toast(`🔥 已一键切换预设「${p.label}」及配套声线并热生效！`);
+      refreshOverview();
+      return;
+    } catch {}
+  }
+  toast(`已载入预设「${p.label}」，点击下方「保存并热更新」立即生效！`);
+}
+
+function currentPromptProfile() {
+  return {
+    assistant_name: document.getElementById('p-name').value.trim() || '灵枢智护',
+    persona_tags: selectedTags,
+    interaction_style: document.getElementById('p-interaction').value,
+    language_style: document.getElementById('p-language').value,
+    character_intro: document.getElementById('p-intro').value.trim(),
+    safety_rules: document.getElementById('p-rules').value.trim(),
+  };
+}
+
+async function updatePromptPreview() {
+  promptManuallyEdited = false;
+  try {
+    const res = await api('/api/console/preview_prompt', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(currentPromptProfile())
+    });
+    document.getElementById('p-preview').value = res.prompt;
+  } catch {}
+}
+
+async function saveAndHotReloadPrompt() {
+  const badge = document.getElementById('hot-reload-badge');
+  badge.textContent = '正在热更新...';
+  try {
+    const payload = { llm_module: document.getElementById('cfg-llm').value };
+    if (promptManuallyEdited) {
+      payload.prompt = document.getElementById('p-preview').value.trim();
+    } else {
+      payload.prompt_profile = currentPromptProfile();
+    }
+    const res = await api('/api/console/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    document.getElementById('p-preview').value = res.settings.prompt;
+    promptManuallyEdited = false;
+    const hr = res.hot_reload || {};
+    const msg = hr.reloaded
+      ? `✅ 已零重启热生效！（模型：${hr.active_llm}，已刷新 ${hr.reloaded_connections} 台在线设备，Prompt ${hr.prompt_length} 字）`
+      : `✅ 配置已保存（下次设备建连自动生效）`;
+    badge.textContent = msg;
+    toast(msg);
+  } catch (e) {
+    badge.textContent = '';
+    toast('保存失败: ' + e.message);
+  }
+}
+
+async function previewVoice(voiceId, name) {
+  toast(`正在合成 ${name} 真人试听语音...`);
+  const sampleMap = {
+    Dylan: '哎哟喂，今儿个累坏了吧？甭客气，快坐下歇会儿喝口热茶！',
+    Sunny: '哎呀，今天辛苦啦哈！快坐下来歇口气，喝点温水巴适得很！',
+    Jada: '哎呀今朝辛苦侬了呀，快点坐下来歇一歇，喝口温水暖暖胃！',
+    Kiki: '喂你好呀，今日辛苦晒啦，快啲坐低抖一抖饮杯暖水啦！',
+    Rocky: '哈喽，今日忙唔忙呀？得闲就坐低饮杯茶，同我吹下水啦！',
+    Peter: '哎哟您好嘞！今儿个精神头不错呀，快坐下咱爷俩唠两句！',
+    Vivian: '哈喽我在呢！咋啦今天累不累呀，快跟我唠唠发生啥新鲜事了！',
+    Bella: '嘿嘿我来啦！今天有没有乖乖喝温水呀，我陪你聊天好不好！',
+  };
+  const sampleText = sampleMap[voiceId] || '哎呀，今天辛苦啦！我刚瞄了眼指环，心跳稳稳当当的，快坐下歇会儿喝口温水吧！';
+  try {
+    const r = await fetch('/api/console/voice_preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice_id: voiceId, text: sampleText })
+    });
+    const blob = await r.blob();
+    const audio = document.getElementById('preview-audio');
+    audio.src = URL.createObjectURL(blob);
+    audio.play();
+  } catch (e) { toast('试听失败: ' + e.message); }
+}
+
+async function selectVoice(voiceId) {
+  try {
+    const res = await api('/api/console/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice_id: voiceId })
+    });
+    toast(`🔥 已零断连热切换声线为：${res.settings.active_voice_info.name}`);
+    refreshOverview();
+  } catch (e) { toast('切换失败: ' + e.message); }
+}
+
+// ==================== VOICEPRINT (RECENT ESP32 UTTERANCES + MIC) ====================
+async function loadUtterances() {
+  const d = await api('/api/utterances');
+  recentUtterances = d.utterances || [];
+  renderUtterances();
+}
+
+function renderUtterances() {
+  const sel = document.getElementById('vp-utt-select');
+  const list = document.getElementById('vp-recent-list');
+  if (!recentUtterances.length) {
+    sel.innerHTML = '<option value="">暂无 ESP32 历史语音（请先对小智说一句话）</option>';
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);">还没有收到 ESP32-S3 录音。对着桌面机器人说一句 2~5 秒清晰的话，这里会自动实时出现！</div>';
+    return;
+  }
+  const prevVal = sel.value;
+  sel.innerHTML = recentUtterances.map(u =>
+    `<option value="${u.id}">[${u.timestamp.slice(11)}] (${u.duration_sec}s · ${esc(u.speaker_name)}) ${esc(u.text.slice(0, 42))}</option>`
+  ).join('');
+  if (prevVal && recentUtterances.some(u => u.id === prevVal)) sel.value = prevVal;
+
+  list.innerHTML = '<div style="font-size:12px;color:var(--muted);margin-bottom:6px;">最近捕获的 ESP32-S3 原声片段（点击试听确认是单人清晰声音）：</div>' +
+    recentUtterances.slice(0, 6).map(u => `
+      <div class="list-item" style="padding:9px 12px;">
+        <div style="min-width:0;flex:1;">
+          <span class="voice-tag">${esc(u.speaker_name)}</span>
+          <span style="font-size:11px;color:var(--muted);margin-left:6px;">${u.timestamp} · ${u.duration_sec}s</span>
+          <div style="font-size:13px;margin-top:4px;">“${esc(u.text)}”</div>
+        </div>
+        <div class="row">
+          <button class="btn btn-outline btn-sm" onclick="playAudioUrl('${u.audio_url}')">▶ 试听</button>
+          <button class="btn btn-teal btn-sm" onclick="document.getElementById('vp-utt-select').value='${u.id}';document.getElementById('vp-utt-name').focus();">选中此条</button>
+        </div>
+      </div>`).join('');
+}
+
+function playSelectedUtterance() {
+  const id = document.getElementById('vp-utt-select').value;
+  if (!id) return toast('请先对 ESP32-S3 说一句清晰的话再试听');
+  playAudioUrl(`/api/utterances/${id}/audio`);
+}
+
+async function registerFromSelectedUtterance() {
+  const uttId = document.getElementById('vp-utt-select').value;
+  const name = document.getElementById('vp-utt-name').value.trim();
+  const desc = document.getElementById('vp-utt-desc').value.trim();
+  if (!uttId) return toast('请先选择一条历史语音');
+  if (!name) return toast('请填写说话人姓名');
+  try {
+    const res = await api('/api/voiceprint/register_from_utterance', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ utterance_id: uttId, name, description: desc })
+    });
+    toast(`✅ 已用刚才的语音成功注册声纹：${res.speaker.name}（零重启立即生效！）`);
+    document.getElementById('vp-utt-name').value = '';
+    document.getElementById('vp-utt-desc').value = '';
+    loadVoiceprints();
+    loadUtterances();
+  } catch (e) { toast('声纹录入失败: ' + e.message); }
+}
+
+async function loadVoiceprints() {
+  const d = await api('/api/voiceprint/speakers');
+  document.getElementById('nav-vp-cnt').textContent = `${d.speakers.length} 人`;
+  document.getElementById('vp-speakers-list').innerHTML = d.speakers.map(s => `
+    <div class="list-item">
+      <div>
+        <b>👤 ${esc(s.name)}</b> <code class="inline">${esc(s.speaker_id)}</code>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">${esc(s.description)} · 样本 ×${s.samples_count} · ${s.updated_at}</div>
+      </div>
+      <button class="btn btn-danger btn-sm" onclick="delVoiceprint('${s.speaker_id}')">删除</button>
+    </div>`).join('') || '<div style="color:var(--muted);font-size:13px;">尚未注册任何声纹，快对小智说句话并在上方一键录入吧！</div>';
+}
+
+async function saveVPThreshold() {
+  const th = parseFloat(document.getElementById('vp-threshold').value);
+  if (isNaN(th) || th < 0.1 || th > 0.95) return toast('阈值建议设在 0.25 ~ 0.65 之间');
+  await api('/api/console/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ voiceprint_threshold: th })
+  });
+  toast('声纹阈值已热更新生效！');
+}
+
+async function delVoiceprint(sid) {
+  if (!confirm('确认删除该成员声纹？')) return;
+  await api('/api/voiceprint/speakers/' + encodeURIComponent(sid), { method: 'DELETE' });
+  toast('已删除并热同步');
+  loadVoiceprints();
+}
+
+// Browser Mic WAV Encoder (backup)
+function encodeWav16k(float32Samples, inputSampleRate) {
+  const targetRate = 16000;
+  let samples = float32Samples;
+  if (inputSampleRate !== targetRate) {
+    const ratio = inputSampleRate / targetRate;
+    const out = new Float32Array(Math.round(samples.length / ratio));
+    for (let i = 0; i < out.length; i++) {
+      const idx = i * ratio, i0 = Math.floor(idx), i1 = Math.min(i0 + 1, samples.length - 1), f = idx - i0;
+      out[i] = samples[i0] * (1 - f) + samples[i1] * f;
+    }
+    samples = out;
+  }
+  const buf = new ArrayBuffer(44 + samples.length * 2), view = new DataView(buf);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true); view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); ws(36, 'data'); view.setUint32(40, samples.length * 2, true);
+  for (let i = 0, off = 44; i < samples.length; i++, off += 2) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+async function recordWavSeconds(seconds, onTick) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(proc); proc.connect(ctx.destination);
+  for (let rem = seconds; rem > 0; rem--) { if (onTick) onTick(rem); await new Promise(r => setTimeout(r, 1000)); }
+  proc.disconnect(); src.disconnect(); stream.getTracks().forEach(t => t.stop());
+  const sr = ctx.sampleRate; await ctx.close();
+  const merged = new Float32Array(chunks.reduce((a, b) => a + b.length, 0));
+  let off = 0; for (const c of chunks) { merged.set(c, off); off += c.length; }
+  return encodeWav16k(merged, sr);
+}
+
+async function recordAndRegisterVP() {
+  const name = document.getElementById('vp-name').value.trim();
+  const desc = document.getElementById('vp-desc').value.trim();
+  if (!name) return toast('请先填写说话人姓名');
+  const btn = document.getElementById('btn-vp-rec'), st = document.getElementById('vp-rec-status');
+  btn.disabled = true;
+  try {
+    const wav = await recordWavSeconds(5, rem => st.innerHTML = `<span class="rec-pulse"></span> 录音中... 剩余 ${rem}s`);
+    const fd = new FormData(); fd.append('name', name); fd.append('description', desc); fd.append('file', wav, 'rec.wav');
+    const res = await api('/api/voiceprint/register', { method: 'POST', body: fd });
+    st.textContent = `✅ 注册成功：${res.speaker.name}（热生效）`;
+    toast(`声纹注册成功：${res.speaker.name}`);
+    loadVoiceprints();
+  } catch (e) { st.textContent = '❌ ' + e.message; } finally { btn.disabled = false; }
+}
+
+async function uploadVP(input) {
+  const name = document.getElementById('vp-name').value.trim();
+  if (!name || !input.files?.[0]) { input.value = ''; return toast('请先填写姓名并选择 WAV 文件'); }
+  const fd = new FormData(); fd.append('name', name); fd.append('description', document.getElementById('vp-desc').value.trim()); fd.append('file', input.files[0]);
+  try {
+    const res = await api('/api/voiceprint/register', { method: 'POST', body: fd });
+    toast(`WAV 注册成功：${res.speaker.name}`);
+    loadVoiceprints();
+  } catch (e) { toast(e.message); }
+  input.value = '';
+}
+
+async function recordAndIdentifyVP() {
+  const btn = document.getElementById('btn-vp-test'), box = document.getElementById('vp-test-result');
+  btn.disabled = true;
+  try {
+    const wav = await recordWavSeconds(3, rem => box.innerHTML = `<span class="rec-pulse"></span> 说话测试中... ${rem}s`);
+    const fd = new FormData(); fd.append('file', wav, 'test.wav');
+    const res = await api('/voiceprint/identify', { method: 'POST', body: fd });
+    const pct = Math.min(100, Math.max(0, Math.round((res.score || 0) * 100)));
+    box.innerHTML = res.speaker_name
+      ? `<div class="hit-box"><b>匹配结果：${esc(res.speaker_name)}</b>（相似度 <b>${(res.score*100).toFixed(1)}%</b>）<div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div></div>`
+      : `<div style="color:var(--muted);font-size:12px;">${esc(res.message || '未匹配到已注册声纹')}</div>`;
+  } catch (e) { box.innerHTML = `<div style="color:var(--red);font-size:12px;">${esc(e.message)}</div>`; }
+  finally { btn.disabled = false; }
+}
+
+// ==================== MEMORY ====================
+async function loadMemories() {
+  const d = await api('/api/memory/all');
+  document.getElementById('nav-mem-cnt').textContent = `${d.edge_memories.length + d.main_db_memories.length} 条`;
+  const srcLabel = (s) => ({auto_dialogue:'🤖 对话自动抽取', voice_note:'🎙️ 语音指令写入', console_manual:'✍️ 手动录入', lingshu_profile_sync:'🏥 档案同步'}[s] || s);
+  document.getElementById('edge-mem-list').innerHTML = d.edge_memories.map(m => `
+    <div class="list-item ${m.id === latestMemFlashId ? 'flash-new' : ''}">
+      <div>
+        <span class="voice-tag">${esc(m.kind_label)}</span>
+        <span style="font-size:11px;color:var(--muted);margin-left:6px;">${srcLabel(m.source)} · 强化 ×${m.hit_count}</span>
+        <div style="margin-top:6px;font-size:13px;">${esc(m.content)}</div>
+      </div>
+      <button class="btn btn-danger btn-sm" onclick="delMemory(${m.id})">删除</button>
+    </div>`).join('') || '<div style="color:var(--muted);font-size:13px;">暂无专属记忆，试着跟小智聊聊你的作息/忌口/体质吧！</div>';
+
+  document.getElementById('db-mem-list').innerHTML = d.main_db_memories.map(m => `
+    <div class="list-item">
+      <div>
+        <span class="voice-tag" style="background:#eff6ff;color:#1d4ed8;">${esc(m.kind_label)}</span>
+        <span style="font-size:11px;color:var(--muted);margin-left:6px;">用户 #${m.user_id} · ×${m.hit_count}</span>
+        <div style="margin-top:5px;font-size:13px;">${esc(m.content)}</div>
+      </div>
+    </div>`).join('') || '<div style="color:var(--muted);font-size:13px;">未检测到主平台记忆</div>';
+
+  document.getElementById('xz-mem-pre').textContent = JSON.stringify(d.xiaozhi_session_memory, null, 2);
+}
+
+async function addMemory() {
+  const content = document.getElementById('mem-content').value.trim();
+  const kind = document.getElementById('mem-kind').value;
+  if (!content) return toast('请输入记忆内容');
+  await api('/api/memory/edge', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, kind, source: 'console_manual' })
+  });
+  document.getElementById('mem-content').value = '';
+}
+
+async function delMemory(id) {
+  await api('/api/memory/edge/' + id, { method: 'DELETE' });
+  toast('已删除记忆并热同步');
+}
+
+async function clearXzMemory() {
+  await api('/api/memory/xiaozhi/clear', { method: 'POST' });
+  toast('已清空小智会话摘要');
+  loadMemories();
+}
+
+// ==================== KB RAG ====================
+async function loadKB() {
+  const d = await api('/api/kb/docs');
+  document.getElementById('nav-kb-cnt').textContent = `${d.total_chunks} 块`;
+  document.getElementById('kb-doc-list').innerHTML = d.docs.map(doc => `
+    <div class="list-item">
+      <div style="min-width:0;flex:1;">
+        <b>📄 ${esc(doc.name)}</b>
+        <div style="font-size:12px;color:var(--muted);margin-top:3px;">${(doc.size_bytes/1024).toFixed(1)} KB · ${doc.chunks} 个检索分块</div>
+      </div>
+      <div class="row">
+        <button class="btn btn-outline btn-sm" onclick="editKBDoc('${encodeURIComponent(doc.name)}')">编辑</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteKBDoc('${encodeURIComponent(doc.name)}')">删除</button>
+      </div>
+    </div>`).join('');
+}
+
+async function editKBDoc(encName) {
+  const d = await api('/api/kb/docs/' + encName);
+  document.getElementById('kb-edit-name').value = d.name;
+  document.getElementById('kb-edit-content').value = d.content;
+}
+function clearKBEditor() { document.getElementById('kb-edit-name').value = ''; document.getElementById('kb-edit-content').value = ''; }
+
+async function saveKBDoc() {
+  const name = document.getElementById('kb-edit-name').value.trim();
+  const content = document.getElementById('kb-edit-content').value.trim();
+  if (!name || !content) return toast('请填写文档名和内容');
+  const res = await api('/api/kb/docs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, content })
+  });
+  toast(`已保存 ${res.name}（共 ${res.chunks} 个检索分块）`);
+  loadKB();
+}
+
+async function uploadKB(input) {
+  if (!input.files?.[0]) return;
+  const fd = new FormData(); fd.append('file', input.files[0]);
+  const res = await api('/api/kb/upload', { method: 'POST', body: fd });
+  toast(`上传成功：${res.name}（共 ${res.chunks} 块）`);
+  input.value = ''; loadKB();
+}
+
+async function deleteKBDoc(encName) {
+  if (!confirm(`确定删除「${decodeURIComponent(encName)}」吗？`)) return;
+  await api('/api/kb/docs/' + encName, { method: 'DELETE' });
+  toast('已删除并重建索引'); loadKB();
+}
+
+async function searchKB() {
+  const q = document.getElementById('kb-query').value.trim();
+  if (!q) return;
+  const d = await api('/api/kb/search?top_k=4&q=' + encodeURIComponent(q));
+  document.getElementById('kb-hits').innerHTML = d.hits.length
+    ? d.hits.map((h, i) => `
+      <div class="hit-box">
+        <div style="font-weight:700;margin-bottom:4px;">#${i+1} ${esc(h.section)} <span style="font-size:11px;color:var(--teal);font-weight:600;">[${esc(h.doc_name)} · Score ${h.score}]</span></div>
+        <div style="white-space:pre-wrap;">${esc(h.content)}</div>
+      </div>`).join('')
+    : '<div style="color:var(--muted);font-size:13px;">未检索到相关内容</div>';
+}
+
+// ==================== CONTROLS ====================
+async function sendSpeakTest() {
+  const text = document.getElementById('speak-text').value.trim();
+  const halo_mode = document.getElementById('speak-halo').value;
+  if (!text) return toast('请先输入播报文本');
+  const res = await api('/api/console/speak_test', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, halo_mode })
+  });
+  toast(res.proactive.delivered_to_xiaozhi ? '已推送到 ESP32 喇叭播报！' : '已记录播报（ESP32 当前未唤醒建连）');
+}
+
+async function toggleDeviceOnline(device, online) {
+  try {
+    await api('/api/home/device_online', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device, online })
+    });
+    toast(online ? '已将该外设设为在线并热同步给小智！' : '已设为未接硬件（小智将不再主动提及）');
+    refreshOverview();
+  } catch (e) { toast('切换状态失败: ' + e.message); }
+}
+
+async function toggleDevice(device, action, temp_c = null) {
+  try {
+    await api('/api/home/device', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device, action, temp_c })
+    });
+    toast('外设控制成功'); refreshOverview();
+  } catch (e) { toast('🛡️ RASC 拦截: ' + e.message); }
+}
+
+async function simVitals(hr, spo2) {
+  await api('/api/simulate/vitals', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ heart_rate_bpm: hr, spo2_pct: spo2, presence_state: 'HOME' })
+  });
+  toast(`已模拟体征 HR=${hr} / SpO2=${spo2}%`); refreshOverview();
+}
+
+async function simRingSos() {
+  await api('/api/sos/ring_trigger', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'gesture_0202', therapy_active: false, tap_count: 3 })
+  });
+  toast('已触发指环三击 10 秒求助播报！'); refreshOverview();
+}
+
+async function simAction(url) {
+  await api(url, { method: 'POST' }); toast('场景触发成功！'); refreshOverview();
+}
+
+async function measureRingNow() {
+  const btn = document.getElementById('btn-measure-ring');
+  btn.disabled = true; btn.textContent = '测量中...';
+  toast('💍 正在通过蓝牙直连 R08_1B01 采样（请保持指环戴在手指上静止约15秒）...');
+  try {
+    const d = await api('/api/qring/measure_now?measure_spo2=true', { method: 'POST' });
+    if (d.ok) {
+      const r = d.result || {};
+      const tip = r.heart_rate_bpm
+        ? `✅ 真机测量完成：心率 ${r.heart_rate_bpm} bpm · 血氧 ${r.spo2_pct ?? '--'}% · 电量 ${r.battery_pct ?? '--'}%`
+        : `✅ 指环真机在线（电量 ${r.battery_pct ?? '--'}%），未检测到手指佩戴或需贴紧重测`;
+      toast(tip);
+    } else {
+      toast('⚠️ 指环未响应：' + (d.result?.error || '请确认指环电量与蓝牙距离'));
+    }
+    refreshOverview();
+  } catch (e) {
+    toast('测量失败: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '测真机';
+  }
+}
+
+async function loadMusicList() {
+  try {
+    const d = await api('/api/music/list');
+    document.getElementById('music-count-badge').textContent = `共 ${d.count} 首本地歌曲`;
+    const box = document.getElementById('music-list');
+    if (!d.songs.length) {
+      box.innerHTML = '<div style="color:var(--muted);font-size:13px;">曲库里还没有歌，点右上角上传或用洛雪音乐下载到音乐目录即可！</div>';
+      return;
+    }
+    box.innerHTML = d.songs.map(s => `
+      <div class="list-item">
+        <div>
+          <b>🎵 ${esc(s.title)}</b>
+          <span style="font-size:11px;color:var(--muted);margin-left:6px;">${esc(s.ext)} · ${s.size_mb} MB</span>
+        </div>
+        <div class="row">
+          <button class="btn btn-outline btn-sm" onclick="playAudioUrl('/api/music/file/${encodeURIComponent(s.filename)}')">▶ 网页试听</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteMusicFile('${encodeURIComponent(s.filename)}')">删除</button>
+        </div>
+      </div>`).join('');
+  } catch {}
+}
+
+async function uploadMusicFile(input) {
+  if (!input.files?.[0]) return;
+  const fd = new FormData(); fd.append('file', input.files[0]);
+  toast('正在上传歌曲到本地音乐库...');
+  try {
+    const res = await api('/api/music/upload', { method: 'POST', body: fd });
+    toast(`✅ 已入库《${res.filename}》（${res.size_mb} MB），现在就能语音点播！`);
+    input.value = '';
+    loadMusicList();
+  } catch (e) { toast('上传失败: ' + e.message); }
+}
+
+async function deleteMusicFile(encName) {
+  if (!confirm(`确定删除歌曲「${decodeURIComponent(encName)}」吗？`)) return;
+  await api('/api/music/' + encName, { method: 'DELETE' });
+  toast('已从本地音乐库删除');
+  loadMusicList();
+}
+
+// ==================== QRING APP-STYLE 24H HEALTH DASHBOARD ====================
+let currentQringDate = '';
+
+async function loadQringHistory(dateStr = '') {
+  try {
+    const url = dateStr ? `/api/qring/history?date=${encodeURIComponent(dateStr)}` : '/api/qring/history';
+    const d = await api(url);
+    currentQringDate = d.date;
+
+    const sel = document.getElementById('qh-date-select');
+    if (sel) {
+      sel.innerHTML = (d.available_dates || [d.date]).map(dt =>
+        `<option value="${dt}" ${dt === d.date ? 'selected' : ''}>${dt}${dt === d.date && d.is_today ? ' (今天)' : ''}</option>`
+      ).join('');
+    }
+
+    const c3 = d.c3_gateway || {};
+    const meta = d.meta || {};
+    const connEl = document.getElementById('qh-conn-badge');
+    if (connEl) {
+      if (c3.connected) {
+        connEl.textContent = `● ESP32-C3 已直连指环 · 电量 ${c3.battery_pct >= 0 ? c3.battery_pct + '%' : '--'}`;
+        connEl.style.background = 'rgba(16,185,129,0.25)';
+        connEl.style.color = '#6ee7b7';
+      } else if (c3.reachable) {
+        connEl.textContent = `○ C3 在线 (${c3.gateway_ip}) · ${c3.mode === 'burst' ? '短连共享待机' : '扫描重连中'}`;
+        connEl.style.background = 'rgba(251,191,36,0.22)';
+        connEl.style.color = '#fde68a';
+      } else {
+        connEl.textContent = `○ C3 网关待接入`;
+        connEl.style.background = 'rgba(148,163,184,0.25)';
+        connEl.style.color = '#cbd5e1';
+      }
+    }
+
+    const autoHrOn = c3.auto_hr_enabled ?? meta.auto_hr_enabled;
+    const autoHrMin = c3.auto_hr_interval_min ?? meta.auto_hr_interval_min ?? 30;
+    const autoSpOn = c3.auto_spo2_enabled ?? meta.auto_spo2_enabled;
+    const banner = document.getElementById('qh-auto-banner');
+    if (banner) {
+      banner.textContent = `指环硬件离线自动记录：心率 ${autoHrOn ? `已开启（每 ${autoHrMin} 分钟自动存 Flash）` : '待同步开启'} · 血氧 ${autoSpOn ? '已开启' : '待同步开启'} · 上次缓存同步：${meta.last_cache_sync_at || '尚未同步'}`;
+    }
+
+    const mode = c3.mode || meta.c3_mode || 'stay';
+    const modeLbl = document.getElementById('qh-mode-label');
+    if (modeLbl) modeLbl.textContent = mode === 'burst' ? '短连省电共享态（每30分同步完即释放蓝牙，手机App随时可连）' : '居家常连守护态（毫秒级纯电容三击报警，出门自动断连交手机）';
+    const bStay = document.getElementById('btn-mode-stay');
+    const bBurst = document.getElementById('btn-mode-burst');
+    if (bStay && bBurst) {
+      bStay.style.background = mode === 'stay' ? '#2563eb' : 'rgba(255,255,255,0.12)';
+      bBurst.style.background = mode === 'burst' ? '#0d9488' : 'rgba(255,255,255,0.12)';
+    }
+
+    const sm = d.summary || {};
+    const navBadge = document.getElementById('nav-qring-cnt');
+    if (navBadge) navBadge.textContent = sm.total_steps > 0 ? `${sm.total_steps} 步` : (sm.hr_avg ? `${sm.hr_avg} bpm` : '每半小时');
+
+    document.getElementById('qh-hr-stats').textContent = sm.hr_avg
+      ? `均值 ${sm.hr_avg} bpm · 最低 ${sm.hr_min} · 最高 ${sm.hr_max}（${sm.hr_count} 时段）`
+      : '今日暂无半小时心率点（戴紧指环或点同步缓存）';
+    document.getElementById('qh-spo2-stats').textContent = sm.spo2_avg
+      ? `均值 ${sm.spo2_avg}% · 最低 ${sm.spo2_min}% · 最高 ${sm.spo2_max}%（${sm.spo2_count} 时段）`
+      : '今日暂无半小时血氧点（点立即实测或等30分钟巡检）';
+    document.getElementById('qh-steps-stats').textContent = `${sm.total_steps || 0} 步 · ${sm.total_calories_kcal || 0} kcal · ${sm.total_distance_km || 0} km`;
+
+    renderHrSvg(d.slots || []);
+    renderSpo2Svg(d.slots || []);
+    renderStepsSvg(d.slots || [], sm.total_steps || 0, sm.step_goal || 8000, sm.total_calories_kcal || 0, sm.total_distance_km || 0);
+    renderSleepSvg(d.sleep);
+
+    const cc = meta.last_cache_counts || {};
+    const diag = document.getElementById('qh-cache-diag');
+    if (diag) {
+      diag.textContent = meta.last_cache_sync_at
+        ? `🔍 最近缓存拉取 (${meta.last_cache_sync_at})：心率 ${cc.hr_points ?? 0} 段 / 血氧 ${cc.spo2_points ?? 0} 段 / 步数 ${cc.steps_total ?? 0} 步 / 睡眠 ${cc.sleep_found ? '已解析' : '暂无(需夜间佩戴)'} (BigData 睡眠 ${cc.bd_sleep_bytes ?? 0}B · 血氧 ${cc.bd_spo2_bytes ?? 0}B)`
+        : '🔍 尚未收到 ESP32-C3 Flash 缓存同步包，可点击上方「同步指环缓存」。';
+    }
+  } catch (e) { console.error(e); }
+}
+
+function renderHrSvg(slots) {
+  const el = document.getElementById('qh-hr-chart');
+  const W = 520, H = 185, padL = 34, padR = 12, padT = 16, padB = 24;
+  const cw = W - padL - padR, ch = H - padT - padB;
+  const yMin = 40, yMax = 140;
+  const xOf = (i) => padL + (i / 47) * cw;
+  const yOf = (v) => padT + (1 - (Math.max(yMin, Math.min(yMax, v)) - yMin) / (yMax - yMin)) * ch;
+
+  const pts = slots.filter(s => s.hr_bpm != null);
+  let grid = '';
+  for (const v of [50, 75, 100, 125]) {
+    const y = yOf(v);
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="3,3"/>`;
+    grid += `<text x="${padL - 5}" y="${y + 4}" font-size="10" fill="#94a3b8" text-anchor="end">${v}</text>`;
+  }
+  const safeBand = `<rect x="${padL}" y="${yOf(100)}" width="${cw}" height="${yOf(60) - yOf(100)}" fill="rgba(16,185,129,0.07)"/>`;
+  let xticks = '';
+  for (const h of [0, 4, 8, 12, 16, 20, 23]) {
+    const i = h === 23 ? 47 : h * 2;
+    xticks += `<text x="${xOf(i)}" y="${H - 5}" font-size="10" fill="#94a3b8" text-anchor="middle">${h === 23 ? '23:30' : String(h).padStart(2, '0') + ':00'}</text>`;
+  }
+
+  let path = '', area = '', dots = '';
+  if (pts.length) {
+    const segs = [];
+    let cur = [];
+    for (const s of slots) {
+      if (s.hr_bpm != null) cur.push([xOf(s.slot), yOf(s.hr_bpm), s]);
+      else if (cur.length) { segs.push(cur); cur = []; }
+    }
+    if (cur.length) segs.push(cur);
+    for (const seg of segs) {
+      if (seg.length >= 2) {
+        const dLine = seg.map((p, k) => `${k ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+        path += `<path d="${dLine}" fill="none" stroke="#e11d48" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+        const dArea = `${dLine} L${seg[seg.length - 1][0].toFixed(1)},${(H - padB).toFixed(1)} L${seg[0][0].toFixed(1)},${(H - padB).toFixed(1)} Z`;
+        area += `<path d="${dArea}" fill="url(#hrGrad)"/>`;
+      }
+      for (const p of seg) {
+        dots += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.6" fill="#e11d48" stroke="#fff" stroke-width="1.4"><title>${p[2].label} 心率 ${p[2].hr_bpm} bpm</title></circle>`;
+      }
+    }
+  } else {
+    dots = `<text x="${W / 2}" y="${H / 2}" font-size="12" fill="#94a3b8" text-anchor="middle">佩戴指环满半小时或点击「立即实测 / 同步指环缓存」后自动绘出 24h 心率曲线</text>`;
+  }
+
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+    <defs><linearGradient id="hrGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f43f5e" stop-opacity="0.28"/><stop offset="100%" stop-color="#f43f5e" stop-opacity="0.02"/></linearGradient></defs>
+    ${safeBand}${grid}${area}${path}${dots}${xticks}
+  </svg>`;
+}
+
+function renderSpo2Svg(slots) {
+  const el = document.getElementById('qh-spo2-chart');
+  const W = 520, H = 185, padL = 34, padR = 12, padT = 16, padB = 24;
+  const cw = W - padL - padR, ch = H - padT - padB;
+  const yMin = 86, yMax = 100;
+  const xOf = (i) => padL + (i / 47) * cw;
+  const yOf = (v) => padT + (1 - (Math.max(yMin, Math.min(yMax, v)) - yMin) / (yMax - yMin)) * ch;
+
+  let grid = '';
+  for (const v of [90, 94, 98, 100]) {
+    const y = yOf(v);
+    const warn = v === 94;
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${warn ? '#f59e0b' : '#e2e8f0'}" stroke-dasharray="${warn ? '5,3' : '3,3'}"/>`;
+    grid += `<text x="${padL - 5}" y="${y + 4}" font-size="10" fill="${warn ? '#d97706' : '#94a3b8'}" text-anchor="end">${v}%</text>`;
+  }
+  let xticks = '';
+  for (const h of [0, 4, 8, 12, 16, 20, 23]) {
+    const i = h === 23 ? 47 : h * 2;
+    xticks += `<text x="${xOf(i)}" y="${H - 5}" font-size="10" fill="#94a3b8" text-anchor="middle">${h === 23 ? '23:30' : String(h).padStart(2, '0') + ':00'}</text>`;
+  }
+
+  const pts = slots.filter(s => s.spo2_pct != null);
+  let bars = '';
+  if (pts.length) {
+    const bw = Math.max(4, cw / 56);
+    for (const s of pts) {
+      const x = xOf(s.slot) - bw / 2;
+      const y = yOf(s.spo2_pct);
+      const col = s.spo2_pct < 94 ? '#f59e0b' : '#0ea5e9';
+      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(3, H - padB - y).toFixed(1)}" rx="3" fill="${col}" opacity="0.78"><title>${s.label} 血氧 ${s.spo2_pct}%</title></rect>`;
+      bars += `<circle cx="${xOf(s.slot).toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${col}" stroke="#fff" stroke-width="1.2"/>`;
+    }
+  } else {
+    bars = `<text x="${W / 2}" y="${H / 2}" font-size="12" fill="#94a3b8" text-anchor="middle">等待血氧实测或指环每 30 分钟离线缓存同步（低于 94% 橙线自动预警）</text>`;
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">${grid}${bars}${xticks}</svg>`;
+}
+
+function renderStepsSvg(slots, totalSteps, goal, totalCal, totalKm) {
+  const ringEl = document.getElementById('qh-steps-ring');
+  const pct = Math.min(1, totalSteps / Math.max(1, goal));
+  const r = 48, c = 2 * Math.PI * r;
+  ringEl.innerHTML = `<svg viewBox="0 0 124 124" style="width:100%;height:100%;">
+    <circle cx="62" cy="62" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="10"/>
+    <circle cx="62" cy="62" r="${r}" fill="none" stroke="#10b981" stroke-width="10" stroke-linecap="round"
+      stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - pct)).toFixed(1)}" transform="rotate(-90 62 62)"/>
+    <text x="62" y="56" text-anchor="middle" font-size="18" font-weight="800" fill="#0f172a">${totalSteps}</text>
+    <text x="62" y="73" text-anchor="middle" font-size="10" fill="#64748b">目标 ${goal} 步</text>
+    <text x="62" y="88" text-anchor="middle" font-size="10" fill="#059669">${Math.round(pct * 100)}%</text>
+  </svg>`;
+
+  const el = document.getElementById('qh-steps-chart');
+  const W = 380, H = 160, padL = 28, padR = 8, padT = 14, padB = 22;
+  const cw = W - padL - padR, ch = H - padT - padB;
+  const maxSt = Math.max(200, ...slots.map(s => s.steps || 0));
+  const bw = Math.max(3, cw / 54);
+  let bars = '';
+  for (const s of slots) {
+    const x = padL + (s.slot / 47) * cw - bw / 2;
+    const h = ((s.steps || 0) / maxSt) * ch;
+    const y = H - padB - h;
+    bars += `<rect x="${x.toFixed(1)}" y="${(s.steps ? y : H - padB - 2).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="2" fill="${s.steps ? '#10b981' : '#e2e8f0'}"><title>${s.label} ${s.steps} 步 / ${s.calories_kcal} kcal</title></rect>`;
+  }
+  let xticks = '';
+  for (const h of [0, 6, 12, 18, 23]) {
+    const i = h === 23 ? 47 : h * 2;
+    const x = padL + (i / 47) * cw;
+    xticks += `<text x="${x.toFixed(1)}" y="${H - 5}" font-size="10" fill="#94a3b8" text-anchor="middle">${String(h).padStart(2, '0')}:00</text>`;
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+    <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#e2e8f0"/>
+    ${bars}${xticks}
+  </svg>`;
+}
+
+function renderSleepSvg(sleep) {
+  const stats = document.getElementById('qh-sleep-stats');
+  const el = document.getElementById('qh-sleep-chart');
+  if (!sleep || !sleep.total_minutes) {
+    stats.textContent = '暂无夜间睡眠记录（夜间佩戴指环后自动同步）';
+    el.innerHTML = `<div style="padding:36px 14px;text-align:center;color:var(--muted);font-size:13px;background:#f8fafc;border-radius:12px;border:1px dashed var(--border);">
+      🌙 今晚戴着 R08_1B01 入睡，指环会在本地 Flash 自动记录深睡 / 浅睡 / REM / 清醒分期，次日清晨 ESP32-C3 自动拉回并在这里绘制仿 QRing 睡眠分期图。
+    </div>`;
+    return;
+  }
+  const h = Math.floor(sleep.total_minutes / 60), m = sleep.total_minutes % 60;
+  stats.textContent = `总睡眠 ${h}小时${m}分 · 评分 ${sleep.score} 分 · ${sleep.bedtime} ~ ${sleep.wakeup}`;
+
+  const colors = { deep: '#4f46e5', light: '#38bdf8', rem: '#a855f7', awake: '#f59e0b' };
+  const yRow = { awake: 16, rem: 46, light: 76, deep: 106 };
+  const segs = sleep.segments || [];
+  const totalMin = Math.max(1, segs.reduce((a, b) => a + (b.minutes || 0), 0));
+  const W = 500, H = 138, padL = 42, cw = W - padL - 12;
+  let rects = '';
+  let acc = 0;
+  for (const s of segs) {
+    const x = padL + (acc / totalMin) * cw;
+    const w = Math.max(2, ((s.minutes || 0) / totalMin) * cw);
+    const y = yRow[s.stage] ?? 76;
+    rects += `<rect x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="20" rx="4" fill="${colors[s.stage] || '#38bdf8'}"><title>${s.stage} ${s.start}-${s.end} (${s.minutes}分钟)</title></rect>`;
+    acc += (s.minutes || 0);
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+    <text x="4" y="30" font-size="10" fill="#d97706">清醒</text>
+    <text x="4" y="60" font-size="10" fill="#9333ea">REM</text>
+    <text x="4" y="90" font-size="10" fill="#0284c7">浅睡</text>
+    <text x="4" y="120" font-size="10" fill="#4338ca">深睡</text>
+    ${rects}
+  </svg>
+  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:12px;">
+    <span><b style="color:#4f46e5;">● 深睡</b> ${sleep.deep_minutes}分</span>
+    <span><b style="color:#0284c7;">● 浅睡</b> ${sleep.light_minutes}分</span>
+    <span><b style="color:#9333ea;">● REM</b> ${sleep.rem_minutes}分</span>
+    <span><b style="color:#d97706;">● 清醒</b> ${sleep.awake_minutes}分</span>
+  </div>`;
+}
+
+async function syncRingCacheNow() {
+  const btn = document.getElementById('btn-qh-sync');
+  btn.disabled = true; btn.textContent = '同步中...';
+  try {
+    const d = await api('/api/qring/sync_cache', { method: 'POST' });
+    toast(d.ok ? '🔄 已通知 ESP32-C3 拉取指环 Flash 离线缓存（约 5 秒刷新图表）' : ('⚠️ ' + (d.error || '同步失败')));
+    setTimeout(() => loadQringHistory(currentQringDate), 5500);
+  } catch (e) { toast('同步失败: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = '🔄 同步指环缓存'; }
+}
+
+async function setBleMode(mode) {
+  try {
+    const d = await api('/api/qring/ble_mode', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode })
+    });
+    if (d.ok) {
+      const msg = mode === 'release'
+        ? '📱 已让出蓝牙 60 秒！现在可打开手机 QRing App 连接查看，60 秒后 C3 自动接回。'
+        : (mode === 'burst' ? '🔄 已切换为「短连省电共享态」：每 30 分钟同步完立刻断开蓝牙，手机 App 随时可连！' : '🏠 已切换为「居家常连守护态」：开启毫秒级纯电容三击报警！');
+      toast(msg);
+      setTimeout(() => loadQringHistory(currentQringDate), 1200);
+    } else {
+      toast('⚠️ ' + (d.error || '切换失败'));
+    }
+  } catch (e) { toast('切换失败: ' + e.message); }
+}
+
+async function refreshAll() {
+  try {
+    await refreshOverview();
+    await loadQringHistory();
+    await loadChatHistory();
+    await loadMemories();
+    await loadUtterances();
+    await loadMusicList();
+  } catch (e) { console.error(e); }
+}
+
+initSSE();
+refreshAll();
+setInterval(refreshOverview, 8000);
+</script>
+</body>
+</html>

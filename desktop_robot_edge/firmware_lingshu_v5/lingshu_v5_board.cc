@@ -1,0 +1,359 @@
+/**
+ * 灵枢智护 V5.0 桌面机器人板级实现（直接放入 78/xiaozhi-esp32/main/boards/lingshu-v5/）
+ *
+ * 完整串联：
+ *  1. 2.8 寸 IPS SPI 横屏（320x240，ST7789/ILI9341 一键切换 + PWM 背光自动息屏/渐亮）
+ *  2. ICS43434 + MAX98357 音频一体板（默认 4 线 Duplex，可一键切 6 线 Simplex）
+ *  3. HLK-LD2410C / LD2412 24GHz 雷达（靠近 <=2.5m 亮屏待命 + 定时向本地 8002 中枢上报）
+ *  4. 底座 360° 悬浮 WS2812B 氛围光环（随对话状态/雷达/后端安全评级变色）
+ *  5. 顶部 7mm 物理静音/打断键（GPIO 2，一键打断播报或进入对话）
+ */
+
+#include "wifi_board.h"
+#include "audio/codecs/no_audio_codec.h"
+#include "display/lcd_display.h"
+#include "application.h"
+#include "assets/lang_config.h"
+#include "button.h"
+#include "settings.h"
+#include "config.h"
+#include "ld2410_driver.h"
+#include "halo_led_driver.h"
+
+#include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <esp_http_client.h>
+#include <wifi_manager.h>
+#include <driver/spi_common.h>
+#include <lwip/sockets.h>
+#include <cstring>
+#include <cstdlib>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_panel_ops.h>
+#ifdef LINGSHU_LCD_DRIVER_ILI9341
+    #include <esp_lcd_ili9341.h>
+#else
+    #include <esp_lcd_panel_vendor.h>
+#endif
+
+#define TAG "LingshuV5Board"
+
+class LingshuV5Board : public WifiBoard {
+private:
+    Button boot_button_;
+    Button mute_button_;
+    LcdDisplay* display_ = nullptr;
+    LingshuRadarDriver radar_;
+    LingshuHaloLed halo_;
+    bool screen_awake_ = true;
+    int absent_ticks_ = 0;
+    int present_ticks_ = 0;
+    int report_ticks_ = 0;
+    int wake_udp_sock_ = -1;
+
+    // 非阻塞监听 UDP 9002 端口：当指环三击呼救/红警/归家迎宾触发且 ESP32-S3 处于待命休眠态时，
+    // 由 :8002 中枢毫秒级唤醒亮屏、切表情、响提示音并主动打开 WebSocket 播报语音！
+    void PollWakeUdp() {
+        if (!WifiManager::GetInstance().IsConnected()) {
+            return;
+        }
+        if (wake_udp_sock_ < 0) {
+            int s = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (s < 0) return;
+            int reuse = 1;
+            lwip_setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            struct sockaddr_in addr = {};
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(9002);
+            addr.sin_addr.s_addr = htonl(INADDR_ANY);
+            if (lwip_bind(s, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+                wake_udp_sock_ = s;
+                ESP_LOGI(TAG, "Standby UDP wake-to-speak listener ready on port 9002");
+            } else {
+                lwip_close(s);
+                return;
+            }
+        }
+
+        char buf[220];
+        struct sockaddr_in src = {};
+        socklen_t slen = sizeof(src);
+        int n = lwip_recvfrom(wake_udp_sock_, buf, sizeof(buf) - 1, MSG_DONTWAIT,
+                              (struct sockaddr*)&src, &slen);
+        if (n <= 0) return;
+        buf[n] = '\0';
+        ESP_LOGI(TAG, "UDP wake packet (%d B): %s", n, buf);
+
+        // 格式: WAKE|<halo>|<emotion>|<short_msg>
+        bool is_red = (strstr(buf, "red_flash") != nullptr);
+        bool is_amber = (strstr(buf, "amber") != nullptr);
+        screen_awake_ = true;
+        absent_ticks_ = 0;
+        GetBacklight()->SetBrightness(100);
+        if (is_red) {
+            halo_.SetMode(HaloMode::RED_FLASH);
+        } else if (is_amber) {
+            halo_.SetMode(HaloMode::AMBER);
+        } else {
+            halo_.SetMode(HaloMode::WARM_WHITE);
+        }
+
+        // 解析第 3、4 段（emotion 与提示文本）
+        std::string emo = is_red ? "shocked" : "happy";
+        std::string msg;
+        char* p1 = strchr(buf, '|');
+        char* p2 = p1 ? strchr(p1 + 1, '|') : nullptr;
+        char* p3 = p2 ? strchr(p2 + 1, '|') : nullptr;
+        if (p2 && p3 && p3 > p2 + 1) {
+            emo.assign(p2 + 1, p3 - (p2 + 1));
+            msg.assign(p3 + 1);
+        }
+
+        Application::GetInstance().Schedule([this, is_red, emo, msg]() {
+            auto& app = Application::GetInstance();
+            if (is_red) {
+                app.PlaySound(Lang::Sounds::OGG_EXCLAMATION);
+            }
+            if (display_) {
+                display_->SetEmotion(emo.c_str());
+                if (!msg.empty()) {
+                    display_->SetChatMessage("assistant", msg.c_str());
+                }
+            }
+            // 若当前处于待命态（WebSocket 未连），立刻主动拉起会话，让 :8003/api/lingshu/speak 秒级播报！
+            if (app.GetDeviceState() == kDeviceStateIdle) {
+                ESP_LOGI(TAG, "Waking ESP32-S3 from idle -> opening WebSocket for proactive speech!");
+                app.ToggleChatState();
+            }
+        });
+    }
+
+    void InitializeSpiDisplay() {
+        spi_bus_config_t buscfg = {};
+        buscfg.mosi_io_num = DISPLAY_MOSI_PIN;
+        buscfg.miso_io_num = GPIO_NUM_NC;
+        buscfg.sclk_io_num = DISPLAY_CLK_PIN;
+        buscfg.quadwp_io_num = GPIO_NUM_NC;
+        buscfg.quadhd_io_num = GPIO_NUM_NC;
+        buscfg.max_transfer_sz = DISPLAY_WIDTH * 40 * sizeof(uint16_t);
+        ESP_ERROR_CHECK(spi_bus_initialize(DISPLAY_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO));
+
+        esp_lcd_panel_io_handle_t panel_io = nullptr;
+        esp_lcd_panel_io_spi_config_t io_config = {};
+        io_config.cs_gpio_num = DISPLAY_CS_PIN;
+        io_config.dc_gpio_num = DISPLAY_DC_PIN;
+        io_config.spi_mode = 0;
+        io_config.pclk_hz = 40 * 1000 * 1000;
+        io_config.trans_queue_depth = 10;
+        io_config.lcd_cmd_bits = 8;
+        io_config.lcd_param_bits = 8;
+        ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(DISPLAY_SPI_HOST, &io_config, &panel_io));
+
+        esp_lcd_panel_handle_t panel = nullptr;
+        esp_lcd_panel_dev_config_t panel_config = {};
+        panel_config.reset_gpio_num = DISPLAY_RST_PIN;
+        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
+        panel_config.bits_per_pixel = 16;
+#ifdef LINGSHU_LCD_DRIVER_ILI9341
+        ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(panel_io, &panel_config, &panel));
+#else
+        ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
+#endif
+        ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
+        ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
+        ESP_ERROR_CHECK(esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR));
+        ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY));
+        ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y));
+
+        display_ = new SpiLcdDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                     DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
+                                     DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+    }
+
+    void InitializeButtons() {
+        boot_button_.OnClick([this]() {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
+                return;
+            }
+            app.ToggleChatState();
+        });
+
+        // 顶部 7mm 物理静音/打断键：一键打断当前播报或唤醒对话
+        mute_button_.OnClick([this]() {
+            auto& app = Application::GetInstance();
+            app.ToggleChatState();
+        });
+    }
+
+    void ReportRadarToEdgeHub(const RadarReading& r, int sedentary_min) {
+        if (!WifiManager::GetInstance().IsConnected()) {
+            return;
+        }
+        char payload[240];
+        const char* state_str = r.target_state == 0 ? "NONE"
+                              : r.target_state == 1 ? "MOVING"
+                              : r.target_state == 2 ? "STATIONARY" : "BOTH";
+        uint16_t dist = r.detect_dist_cm > 1200 ? 1200 : r.detect_dist_cm;
+        snprintf(payload, sizeof(payload),
+                 "{\"device_id\":\"%s\",\"presence\":%s,\"target_state\":\"%s\",\"distance_cm\":%u,\"sedentary_minutes\":%d,\"cr5_workbench_active\":false}",
+                 LINGSHU_DEVICE_ID, r.presence ? "true" : "false", state_str, dist, sedentary_min);
+
+        esp_http_client_config_t cfg = {};
+        cfg.url = LINGSHU_EDGE_HUB_RADAR_URL;
+        cfg.method = HTTP_METHOD_POST;
+        cfg.timeout_ms = 1200;
+        esp_http_client_handle_t client = esp_http_client_init(&cfg);
+        if (!client) return;
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        esp_http_client_set_post_field(client, payload, strlen(payload));
+        esp_err_t err = esp_http_client_perform(client);
+        if (err == ESP_OK) {
+            int code = esp_http_client_get_status_code(client);
+            ESP_LOGD(TAG, "Radar POST -> HTTP %d (%s, %u cm)", code, state_str, dist);
+        } else {
+            ESP_LOGW(TAG, "Radar POST failed: %s", esp_err_to_name(err));
+        }
+        esp_http_client_cleanup(client);
+    }
+
+    static void RadarTaskEntry(void* arg) {
+        static_cast<LingshuV5Board*>(arg)->RadarTaskLoop();
+    }
+
+    // 独立 6KB FreeRTOS 任务运行雷达轮询、光环闪烁与 HTTP 上报（绝不阻塞 esp_timer 与语音任务！）
+    void RadarTaskLoop() {
+        bool last_reported_presence = false;
+        bool last_estop_zone = false;
+        int last_reported_dist = -1;
+        int min_gap_ticks = 4; // 最小 2 秒间隔，防止桌面近距离时高频刷屏
+        bool first_report_sent = false;
+        int diag_ticks = 0;
+
+        int sub_tick = 0;
+        while (true) {
+            PollWakeUdp();
+            sub_tick++;
+            if (sub_tick < 3) {
+                vTaskDelay(pdMS_TO_TICKS(160));
+                continue;
+            }
+            sub_tick = 0;
+            halo_.TickFlash();
+            RadarReading r;
+            bool got_uart = radar_.Poll(r);
+            bool urgent_report = false;
+
+            if (r.presence && r.detect_dist_cm <= RADAR_WAKE_DISTANCE_CM) {
+                absent_ticks_ = 0;
+                present_ticks_++;
+                if (!screen_awake_) {
+                    screen_awake_ = true;
+                    GetBacklight()->SetBrightness(80);
+                    halo_.SetMode(HaloMode::WARM_WHITE);
+                    ESP_LOGI(TAG, "Radar detected person at %u cm -> wake screen & halo", r.detect_dist_cm);
+                    urgent_report = true;
+                }
+            } else if (!r.presence) {
+                absent_ticks_++;
+                if (absent_ticks_ >= 60) { // 连续无人 30 秒：渐暗息屏护眼并清零久坐计时
+                    present_ticks_ = 0;
+                    if (screen_awake_) {
+                        screen_awake_ = false;
+                        GetBacklight()->SetBrightness(5);
+                        halo_.SetMode(HaloMode::OFF);
+                        urgent_report = true;
+                    }
+                }
+            }
+
+            bool in_estop = r.presence && r.detect_dist_cm > 0 && r.detect_dist_cm <= RADAR_ESTOP_DISTANCE_CM;
+            if (r.presence != last_reported_presence || in_estop != last_estop_zone) {
+                urgent_report = true;
+            }
+            if (last_reported_dist >= 0 && std::abs((int)r.detect_dist_cm - last_reported_dist) >= 25) {
+                urgent_report = true;
+            }
+
+            report_ticks_++;
+            diag_ticks++;
+            if (diag_ticks >= 40) { // 每 20 秒打印一条串口诊断，便于排查雷达供电与接线
+                diag_ticks = 0;
+                ESP_LOGI(TAG, "Radar status: uart_locked=%d presence=%d state=%u dist=%ucm (mov=%u sta=%u)",
+                         radar_.HasUartFrames() ? 1 : 0, r.presence ? 1 : 0, r.target_state,
+                         r.detect_dist_cm, r.moving_dist_cm, r.static_dist_cm);
+            }
+
+            // 首次联网立马上报；状态变化/距离显著变化按 >=2s 限流上报；平稳期每 10 秒（20 ticks）心跳上报
+            bool should_report = false;
+            if (!first_report_sent && WifiManager::GetInstance().IsConnected() && (got_uart || report_ticks_ >= 6)) {
+                should_report = true;
+            } else if (urgent_report && report_ticks_ >= min_gap_ticks) {
+                should_report = true;
+            } else if (report_ticks_ >= 20) {
+                should_report = true;
+            }
+
+            if (should_report && WifiManager::GetInstance().IsConnected()) {
+                report_ticks_ = 0;
+                first_report_sent = true;
+                last_reported_presence = r.presence;
+                last_estop_zone = in_estop;
+                last_reported_dist = (int)r.detect_dist_cm;
+                int sedentary_min = (present_ticks_ * 500) / 60000;
+                ReportRadarToEdgeHub(r, sedentary_min);
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(160));
+        }
+    }
+
+public:
+    LingshuV5Board()
+        : boot_button_(BOOT_BUTTON_GPIO),
+          mute_button_(MUTE_INTERRUPT_BUTTON_GPIO) {
+        // 首次升级「灵枢极光萌眼」时，将默认主题自动切换为纯黑沉浸暗色模式（后续仍支持语音/MCP 自由切换）
+        {
+            Settings lingshu_cfg("lingshu", true);
+            if (lingshu_cfg.GetInt("aura_theme_v1", 0) == 0) {
+                Settings display_cfg("display", true);
+                display_cfg.SetString("theme", "dark");
+                lingshu_cfg.SetInt("aura_theme_v1", 1);
+                ESP_LOGI(TAG, "Migrated default display theme to obsidian dark for Lingshu Aura Eyes");
+            }
+        }
+        InitializeSpiDisplay();
+        InitializeButtons();
+        GetBacklight()->SetBrightness(80);
+        halo_.Init();
+        radar_.Init();
+
+        // 独立 6144 字节低优先级任务，避免 HTTP 阻塞主音频/UI 定时器！
+        xTaskCreate(RadarTaskEntry, "lingshu_radar", 6144, this, 3, nullptr);
+    }
+
+    virtual AudioCodec* GetAudioCodec() override {
+#ifdef AUDIO_I2S_METHOD_SIMPLEX
+        static NoAudioCodecSimplex audio_codec(
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
+            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+#else
+        static NoAudioCodecDuplex audio_codec(
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+            AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
+#endif
+        return &audio_codec;
+    }
+
+    virtual Display* GetDisplay() override { return display_; }
+
+    virtual Backlight* GetBacklight() override {
+        static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT);
+        return &backlight;
+    }
+};
+
+DECLARE_BOARD(LingshuV5Board);

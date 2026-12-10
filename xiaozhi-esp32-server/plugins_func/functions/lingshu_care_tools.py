@@ -1,0 +1,307 @@
+"""灵枢智护原生 Python 插件集（共 7 个核心工具，直接运行在 xinnan-tech/xiaozhi-esp32-server 内）。
+
+包含：
+1. lingshu_get_vitals_and_safety  : 查指环心率/血氧/归家、雷达久坐与 RASC 2.0 安全分级
+2. lingshu_control_home_device    : 控热敷腰带/香薰机/智能药盒打卡（强制 RASC 2.0 护栏校验）
+3. lingshu_trigger_emergency_stop : 紧急停止理疗机械臂与热敷外设
+4. lingshu_cancel_sos             : 取消指环 10 秒防误报倒计时
+5. lingshu_search_tcm_knowledge   : 检索本地开源中医穴位/九种体质/食疗药膳/慢病安全知识库 RAG
+6. lingshu_remember_health_note   : 语音主动写入长期健康记忆（过敏/用药/体质/生活习惯）
+7. lingshu_switch_voice           : 一句话实时热切换多种中文及方言声线（零断连）
+"""
+
+from __future__ import annotations
+
+import os
+import httpx
+
+EDGE_HUB_URL = os.getenv("LINGSHU_EDGE_HUB_URL", "http://127.0.0.1:8002").rstrip("/")
+
+try:
+    from plugins_func.register import register_function, ToolType, ActionResponse, Action
+except ImportError:
+    class ToolType:
+        SYSTEM_CTL = "SYSTEM_CTL"
+        IOT_CTL = "IOT_CTL"
+
+    class Action:
+        REQLLM = "REQLLM"
+        RESPONSE = "RESPONSE"
+
+    class ActionResponse:
+        def __init__(self, action, result=None, response=None):
+            self.action = action
+            self.result = result
+            self.response = response
+
+    def register_function(name, desc, tool_type=None):
+        def _decorator(fn):
+            fn._registered_meta = {"name": name, "desc": desc, "type": tool_type}
+            return fn
+        return _decorator
+
+
+GET_VITALS_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_get_vitals_and_safety",
+        "description": "查询老人当前 QRing 智能指环的实时心率、血氧、归家状态，以及 24GHz 雷达久坐时长和 RASC 2.0 安全评级。",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+CONTROL_DEVICE_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_control_home_device",
+        "description": "仅当上下文明确显示对应居家外设（热敷腰带 heating_belt、香薰机 diffuser、智能药盒 pillbox）已接入在线时，用于控制开关或服药打卡；若外设不在线，切勿主动推荐或调用。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "device": {
+                    "type": "string",
+                    "enum": ["heating_belt", "diffuser", "pillbox"],
+                    "description": "目标设备：heating_belt(热敷腰带) / diffuser(香薰机) / pillbox(智能药盒)",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["on", "off", "mark_taken"],
+                    "description": "执行动作：on(开启) / off(关闭) / mark_taken(记录已服药)",
+                },
+                "temp_c": {
+                    "type": "integer",
+                    "description": "热敷腰带目标温度（38~46℃），仅 heating_belt 开启时可选",
+                },
+            },
+            "required": ["device", "action"],
+        },
+    },
+}
+
+ESTOP_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_trigger_emergency_stop",
+        "description": "当老人喊“停下/急停/不舒服/太烫了”时，立刻紧急停止所有理疗机械臂与热敷外设。",
+        "parameters": {
+            "type": "object",
+            "properties": {"reason": {"type": "string", "description": "触发急停的原因简述"}},
+            "required": ["reason"],
+        },
+    },
+}
+
+CANCEL_SOS_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_cancel_sos",
+        "description": "当老人在指环求助 10 秒倒计时内说“取消/误碰了/没事”时，取消本次紧急呼救并恢复暖白光环。",
+        "parameters": {
+            "type": "object",
+            "properties": {"reason": {"type": "string", "description": "取消原因"}},
+            "required": [],
+        },
+    },
+}
+
+SEARCH_TCM_KB_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_search_tcm_knowledge",
+        "description": "检索本地中医养生与慢病康养知识库（包含穴位保健、九种中医体质调理、药膳食疗、中药草本、高血压/糖尿病/失眠/肩颈腰背调理与安全红线）。当用户询问中医养生、按什么穴位、什么体质怎么调理、吃什么食疗、某种慢病能否热敷按摩时调用。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "检索关键词或问题，例如“失眠按什么穴位”“阳虚体质食疗”“高血压热敷禁忌”",
+                }
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+REMEMBER_NOTE_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_remember_health_note",
+        "description": "当用户明确要求“记住我……”或告知重要长期个人健康信息（过敏史、正在服用的药物、慢病诊断、体质、作息习惯、家人称呼）时，保存到长期健康记忆档案中。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "要长期记住的健康事实或偏好，简明准确"},
+                "kind": {
+                    "type": "string",
+                    "enum": ["allergy", "medication", "constitution", "condition", "preference", "family", "fact"],
+                    "description": "记忆分类：allergy(过敏禁忌)/medication(用药)/constitution(体质)/condition(慢病)/preference(习惯偏好)/family(家属)/fact(其他)",
+                },
+            },
+            "required": ["content"],
+        },
+    },
+}
+
+SWITCH_VOICE_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_switch_voice",
+        "description": "当用户要求切换语音声线、音色或方言时调用（支持：北京话晓东、四川话晴儿、上海话阿珍、粤语阿清/阿强、天津话、东北话、台湾腔，以及普通话芊悦、苏瑶、十三、四月、千雪、萌宝童声、晨煦、凯、不吃鱼）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "voice_name": {
+                    "type": "string",
+                    "description": "用户想要切换的目标声线或方言名称，例如“北京话”“四川话”“上海话”“粤语”“天津话”“东北话”“台湾腔”“芊悦”“十三”“凯”",
+                }
+            },
+            "required": ["voice_name"],
+        },
+    },
+}
+
+
+@register_function("lingshu_get_vitals_and_safety", GET_VITALS_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_get_vitals_and_safety(conn=None):
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.get(f"{EDGE_HUB_URL}/api/vitals/latest")
+        resp.raise_for_status()
+        data = resp.json()
+        q = data["qring"]
+        r = data["radar"]
+        rasc = data["rasc"]
+        parts = []
+        if q.get("connected"):
+            bat = f"电量 {q['battery_pct']}%" if q.get("battery_pct") is not None else "电量待同步"
+            hr = f"心率 {q['heart_rate_bpm']} 次/分" if q.get("heart_rate_bpm") is not None else "心率暂未出数（可能刚戴上或待测）"
+            spo2 = f"血氧 {q['spo2_pct']}%" if q.get("spo2_pct") is not None else "血氧待下次巡检"
+            parts.append(f"真机指环在线（{bat}，{hr}，{spo2}）")
+        else:
+            parts.append("指环当前未连接")
+        if r.get("online"):
+            parts.append(f"雷达在线（距离 {r['distance_cm']} 厘米，连续静坐 {r['sedentary_minutes']} 分钟）")
+        rasc_cn = {"GREEN": "绿色平稳", "YELLOW": "轻度预警", "RED": "高危红警"}.get(rasc["level"], rasc["level"])
+        parts.append(f"安全状态：{rasc_cn}（{rasc['summary']}）")
+        summary = "；".join(parts) + "。请按你当前人设用自然口语转述，不要念英文词，也不要提未接入的设备。"
+        return ActionResponse(Action.REQLLM, summary, None)
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"暂时连不上本地感知中枢：{exc}", None)
+
+
+@register_function("lingshu_control_home_device", CONTROL_DEVICE_DESC, ToolType.IOT_CTL)
+async def lingshu_control_home_device(conn=None, device: str = "heating_belt", action: str = "off", temp_c: int | None = None):
+    payload = {"device": device, "action": action}
+    if temp_c is not None:
+        payload["temp_c"] = temp_c
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.post(f"{EDGE_HUB_URL}/api/home/device", json=payload)
+        if resp.status_code == 503:
+            detail = resp.json().get("detail", "该外设当前未接入硬件")
+            return ActionResponse(Action.REQLLM, f"无法执行：{detail}。请用自然口语如实告诉用户该硬件还没接上线，不要假装已经打开。", None)
+        if resp.status_code == 409:
+            detail = resp.json().get("detail", "被安全护栏拦截")
+            return ActionResponse(Action.REQLLM, f"操作被安全护栏拦下：{detail}。请温和说明原因。", None)
+        resp.raise_for_status()
+        dev_info = resp.json()["device"]
+        return ActionResponse(Action.REQLLM, f"已完成操作：{dev_info['name']} 状态已更新，请用你的角色口语简短回应用户。", None)
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"控制外设失败：{exc}", None)
+
+
+@register_function("lingshu_trigger_emergency_stop", ESTOP_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_trigger_emergency_stop(conn=None, reason: str = "老人语音呼叫紧急停止"):
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.post(f"{EDGE_HUB_URL}/api/safety/estop", params={"reason": reason})
+        resp.raise_for_status()
+        return ActionResponse(
+            Action.RESPONSE,
+            None,
+            "好的，已经立刻为您紧急停止所有理疗和热敷设备！您现在感觉怎么样，需要联系家人吗？",
+        )
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"急停请求异常，请立即按下硬件急停按钮：{exc}", None)
+
+
+@register_function("lingshu_cancel_sos", CANCEL_SOS_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_cancel_sos(conn=None, reason: str = "老人语音确认误触取消"):
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.post(f"{EDGE_HUB_URL}/api/sos/cancel", params={"reason": reason})
+        resp.raise_for_status()
+        return ActionResponse(Action.RESPONSE, None, "好的，已经为您取消刚才的指环求助提醒，没事就好！")
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"取消求助异常：{exc}", None)
+
+
+@register_function("lingshu_search_tcm_knowledge", SEARCH_TCM_KB_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_search_tcm_knowledge(conn=None, query: str = ""):
+    if not query.strip():
+        return ActionResponse(Action.REQLLM, "请告诉我想查询哪方面的中医养生或穴位知识。", None)
+    try:
+        async with httpx.AsyncClient(timeout=3.5, trust_env=False) as client:
+            resp = await client.get(f"{EDGE_HUB_URL}/api/kb/search", params={"q": query.strip(), "top_k": 3})
+        resp.raise_for_status()
+        hits = resp.json().get("hits", [])
+        if not hits:
+            return ActionResponse(Action.REQLLM, "本地知识库未查到直接条目，请基于安全居家养生常识温和回答，不做医疗确诊。", None)
+        snippets = []
+        for idx, h in enumerate(hits, 1):
+            snippets.append(f"参考{idx}（{h['section']}）：{h['content'][:260]}")
+        result_txt = "【本地中医康养知识库检索结果】\n" + "\n".join(snippets) + "\n请提炼成 2~3 句通俗温暖的口语回复老人，并注意提醒安全禁忌。"
+        return ActionResponse(Action.REQLLM, result_txt, None)
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"知识库检索异常：{exc}", None)
+
+
+@register_function("lingshu_remember_health_note", REMEMBER_NOTE_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_remember_health_note(conn=None, content: str = "", kind: str = "fact"):
+    if not content.strip():
+        return ActionResponse(Action.REQLLM, "记忆内容为空，请确认需要记住什么。", None)
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{EDGE_HUB_URL}/api/memory/edge",
+                json={"content": content.strip(), "kind": kind, "source": "voice_note"},
+            )
+        resp.raise_for_status()
+        item = resp.json()["item"]
+        return ActionResponse(
+            Action.REQLLM,
+            f"已成功把这条信息记入长期档案：{item['content']}。请按你的角色性格用一句自然口语回应用户。",
+            None,
+        )
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"保存记忆失败：{exc}", None)
+
+
+@register_function("lingshu_switch_voice", SWITCH_VOICE_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_switch_voice(conn=None, voice_name: str = "晓东"):
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{EDGE_HUB_URL}/api/console/settings",
+                json={"voice_query": voice_name.strip(), "skip_push": True},
+            )
+        if resp.status_code == 404:
+            return ActionResponse(
+                Action.REQLLM,
+                "没匹配到这个音色。目前支持北京话晓东、四川话晴儿、上海话阿珍、粤语阿清/阿强、天津话、东北话、台湾腔，以及普通话芊悦、苏瑶、十三、萌宝、晨煦、凯，请自然问用户想换哪款。",
+                None,
+            )
+        resp.raise_for_status()
+        info = resp.json()["settings"]["active_voice_info"]
+        new_voice_id = info["id"]
+        if conn is not None and getattr(conn, "tts", None) is not None and hasattr(conn.tts, "voice"):
+            conn.tts.voice = new_voice_id
+        short_name = info["name"].split("（")[0]
+        spoken_label = f"{info['region']}{short_name}" if info["region"] != "普通话" else short_name
+        return ActionResponse(
+            Action.REQLLM,
+            f"声线已成功实时切换为「{spoken_label}」，你接下来的这句话就会直接用新声音播出去！请按你的性格简短打个招呼让用户听听效果。",
+            None,
+        )
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"切换声线失败：{exc}", None)

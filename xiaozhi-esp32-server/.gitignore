@@ -1,0 +1,6 @@
+.venv/
+data/.config.yaml
+tmp/
+models/sherpa-onnx-*
+__pycache__/
+*.pyc
