@@ -99,8 +99,8 @@ async def check_direct_exit(conn: "ConnectionHandler", text: str) -> bool:
 
 async def analyze_intent_with_llm(conn: "ConnectionHandler", text: str):
     """使用纯语义意图模型分析指向性语音 (DDSD) + 工具意图。"""
-    if not hasattr(conn, "intent") or not conn.intent:
-        conn.logger.bind(tag=TAG).warning("意图识别服务未初始化")
+    if not hasattr(conn, "intent") or not conn.intent or not getattr(conn.intent, "llm", None):
+        conn.logger.bind(tag=TAG).debug("意图识别服务或LLM尚未就绪，跳过本次意图前置路由")
         return None
     try:
         return await conn.intent.detect_intent(conn, conn.dialogue.dialogue, text)
@@ -218,12 +218,27 @@ async def process_intent_result(
         def process_context_result():
             conn.dialogue.put(Message(role="user", content=original_text))
             from core.utils.current_time import get_current_time_info
+            from core.utils.cache.manager import cache_manager, CacheType
 
             current_time, today_date, today_weekday, lunar_date = get_current_time_info()
+            local_address = ""
+            cached_weather = ""
+            client_ip = getattr(conn, "client_ip", "") or ""
+            if client_ip:
+                local_address = cache_manager.get(CacheType.LOCATION, client_ip) or ""
+            if not local_address:
+                local_address = (
+                    conn.config.get("plugins", {}).get("get_weather", {}).get("default_location")
+                    or "北京"
+                )
+            cached_weather = cache_manager.get(CacheType.WEATHER, local_address) or ""
+
+            weather_line = f"\n当地天气摘要：{cached_weather}" if cached_weather else ""
             context_prompt = (
                 f"当前时间：{current_time}\n"
                 f"今天日期：{today_date} ({today_weekday})\n"
                 f"今天农历：{lunar_date}\n"
+                f"当前所在城市：{local_address}{weather_line}\n"
                 f"请用你自然口语的风格直接简短回答用户问题：{original_text}"
             )
             try:

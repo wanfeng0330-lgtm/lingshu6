@@ -401,6 +401,7 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
         online_caps.append(f"本地音乐库(已在线，共 {len(local_songs)} 首，支持语音点歌/随机播放)")
     else:
         offline_caps.append("本地音乐库(曲库为空，暂无歌曲)")
+    online_caps.append("实时天气查询与今日热点新闻播报")
 
     if q.connected:
         via_prefix = "已通过 ESP32-C3 微网关直连真机指环" if q.source == "esp32_c3_gateway" else "已直连真机指环"

@@ -149,9 +149,13 @@ class PromptManager:
             if cached_location is not None:
                 return cached_location
 
-            # 局域网/回环 IP（如手机热点 10.x / 192.168.x）无法做公网 IP 定位，直接返回本地城市避免 5s SSL 超时
+            # 局域网/回环 IP（如手机热点 10.x / 192.168.x）无法做公网 IP 定位，直接采用默认城市避免误判与超时
+            default_city = (
+                self.config.get("plugins", {}).get("get_weather", {}).get("default_location")
+                or "北京"
+            )
             if client_ip.startswith(("127.", "10.", "192.168.", "172.")) or client_ip in ("::1", "localhost"):
-                location = "北京"
+                location = default_city
                 self.cache_manager.set(self.CacheType.LOCATION, client_ip, location)
                 return location
 
@@ -233,9 +237,8 @@ class PromptManager:
                 self.base_prompt_template
                 and "weather_info" in self.base_prompt_template
                 and local_address
-                and not (self.config.get("plugins", {}).get("get_weather", {}).get("api_key") == "a861d0d5e7bf4ee1a83d9a9e4f96d4da")
             ):
-                # 仅在用户配置了自己的有效和风天气 Key 时才在建连期预拉天气，避免公共失效 Key 阻塞建连 3s
+                # 预拉本地实时天气并缓存（Open-Meteo 零 Key 免阻塞），供上下文直接读取
                 self._get_weather_info(conn, local_address)
 
             # 获取配置的上下文数据

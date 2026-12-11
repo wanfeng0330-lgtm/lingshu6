@@ -53,7 +53,7 @@ class IntentProvider(IntentProviderBase):
             "【特殊内置路由动作（与工具格式相同，均用 function_call 返回）】\n"
             "1. continue_chat：用户确实在跟小灵常规聊天、提问、求助或倾诉，且无需调用上方工具。\n"
             "   返回：{\"function_call\": {\"name\": \"continue_chat\"}}\n"
-            "2. result_for_context：仅当询问纯当前时间/今天日期/星期几/农历/我在哪个城市时使用。\n"
+            "2. result_for_context：仅限查询纯当前几点钟、今天几月几号、星期几、农历日期或设备所在城市！严禁将“天气”或“新闻”路由到 result_for_context！\n"
             "   返回：{\"function_call\": {\"name\": \"result_for_context\"}}\n"
             "3. ignore_side_talk：用户没有在跟小灵说话（对旁边家人朋友讲话、自言自语、电视/短视频/广告台词、"
             "无承接助手提问的孤立口头禅应答如“嗯/对对对”、或背景声误识别成语义不通的碎语乱句）。\n"
@@ -66,8 +66,10 @@ class IntentProvider(IntentProviderBase):
             "2. 智能防插嘴/旁白拒识调节：无论怎么表达开启、关闭、调严格（人多/电视吵时别插嘴）、调标准或询问当前是否开启，必须调用 lingshu_set_ddsd_mode（mode 取 off/standard/strict/query）。\n"
             "3. 结束/静默退出：明确让助手别说话/闭嘴/安静/退下时，调用 handle_exit_intent 且 say_goodbye 设为空字符串 \"\"；"
             "若用户说“什么是退出”“怎么关机”等疑问句则属于聊天（continue_chat）。\n"
-            "4. 查时间/健康/记忆/中医知识/切换声线方言等意图明确时，必须优先匹配对应工具而非 continue_chat。\n"
-            "5. 多模态防插嘴策略请严格遵循每次请求附带的 [DDSD_POLICY] 要求。\n"
+            "4. 天气查询：只要用户询问今天/明天/未来天气、冷不冷、气温几度、下不下雨、穿什么衣服或任意城市天气，必须调用 get_weather（未指明城市时 location 传空字符串 \"\" 或省略）！\n"
+            "5. 新闻热点查询：仅当用户明确询问今日/近期时事新闻或热点资讯（如今天有什么新闻、社会/国际/财经/科技新闻、换一条新闻、听新闻详情）时，调用 get_news_from_chinanews；若用户询问历史事件、人物生平或百科知识，必须返回 continue_chat，绝不调用新闻工具！\n"
+            "6. 查健康/记忆/中医知识/切换声线方言等意图明确时，必须优先匹配对应工具而非 continue_chat。\n"
+            "7. 多模态防插嘴策略请严格遵循每次请求附带的 [DDSD_POLICY] 要求。\n"
         )
         return prompt
 
@@ -83,6 +85,7 @@ class IntentProvider(IntentProviderBase):
                     f"{persona}\n\n"
                     f"【刚执行的本地工具结果】\n{text}\n\n"
                     "请严格按照你上面的人设性格、说话语气和简短口语规范（1到3句大白话，无括号动作/星号/英文词），自然转述上述结果回应用户。"
+                    "严禁编造、篡改或臆测上方工具结果中的气温、日期、新闻标题或事实；必须以工具返回的真实数据为准用自然口语转述。"
                 )
             else:
                 sys_prompt = text

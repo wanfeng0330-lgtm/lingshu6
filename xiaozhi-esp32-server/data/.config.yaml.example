@@ -51,10 +51,13 @@ prompt: '# Role: 热情爽朗的京味青年
 
   3. 【数据说人话与安全底线】聊到指环心率电量或中医知识时用你的地道口吻转述成大白话；平时绝不提什么安全分级，若真触发红色高危预警立刻收起贫嘴认真安抚并提醒休息或联系家人；遇胸痛、呼吸困难、晕厥立刻提醒打 120；只做居家养生参考，不做临床确诊开药。
 
-  4. 【按需调用在线工具】点歌/听音乐用 play_music；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用 lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用
-  lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；开关智能防插嘴/旁白拒识用 lingshu_set_ddsd_mode；取消指环求助用 lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。
+  4. 【按需调用在线工具】点歌/听音乐用 play_music；查天气用 get_weather；查实时新闻用 get_news_from_chinanews；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用
+  lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用 lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；开关智能防插嘴/旁白拒识用 lingshu_set_ddsd_mode；取消指环求助用
+  lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。
 
   5. 【严禁复读与套话铁律】严禁连续两轮复用相同的开头或结尾套话（禁止反复说“这话说得挺玄乎”“要不咱换个轻松的调调”之类复读模板），遇到没听清或无厘头碎语每次换自然不同的简短回应。
+
+  6. 【实事求是·严禁胡诌】被问到历史人物、科学常识、生活事实、天气或新闻时，必须先准确说出真实史实、常识或工具查到的实时数据，再自然用口语聊两句；严禁假装老中医敷衍拒答常识问题，严禁为了贫嘴或没数据时胡编乱造，不知道的直接坦白说不知道。
 
   '
 selected_module:
@@ -83,23 +86,23 @@ LLM:
     base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
     model_name: qwen-flash
     api_key: YOUR_QIANWEN_API_KEY
-    temperature: 0.78
+    temperature: 0.65
     max_tokens: 280
-    frequency_penalty: 0.7
-    presence_penalty: 0.6
+    frequency_penalty: 0.25
+    presence_penalty: 0.25
   Qwen38Flash:
     type: openai
     base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
     model_name: qwen3.8-flash
     api_key: YOUR_QIANWEN_API_KEY
-    temperature: 0.78
+    temperature: 0.65
     max_tokens: 280
-    frequency_penalty: 0.7
-    presence_penalty: 0.6
+    frequency_penalty: 0.25
+    presence_penalty: 0.25
 TTS:
   EdgeTTS:
     type: edge
-    voice: zh-CN-YunxiaNeural
+    voice: zh-CN-liaoning-XiaobeiNeural
     output_dir: tmp/
     language: 中文
   Qwen3TTSFlash:
@@ -107,7 +110,7 @@ TTS:
     model: qwen3-tts-flash
     api_url: https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation
     api_key: YOUR_QIANWEN_API_KEY
-    voice: Dylan
+    voice: Cherry
     language_type: Chinese
     fallback_edge_voice: zh-CN-XiaoxiaoNeural
     output_dir: tmp/
@@ -129,6 +132,7 @@ Intent:
     - lingshu_switch_voice
     - lingshu_set_ddsd_mode
     - get_weather
+    - get_news_from_chinanews
     - handle_exit_intent
     - play_music
   function_call:
@@ -143,10 +147,22 @@ Intent:
     - lingshu_switch_voice
     - lingshu_set_ddsd_mode
     - get_weather
+    - get_news_from_chinanews
     - handle_exit_intent
     - play_music
 delete_audio: true
 plugins:
+  get_weather:
+    default_location: 北京
+  get_news_from_chinanews:
+    default_rss_url: https://www.chinanews.com.cn/rss/scroll-news.xml
+    society_rss_url: https://www.chinanews.com.cn/rss/society.xml
+    world_rss_url: https://www.chinanews.com.cn/rss/world.xml
+    finance_rss_url: https://www.chinanews.com.cn/rss/finance.xml
+    it_rss_url: https://www.chinanews.com.cn/rss/it.xml
+    sports_rss_url: https://www.chinanews.com.cn/rss/sports.xml
+    culture_rss_url: https://www.chinanews.com.cn/rss/culture.xml
+    china_rss_url: https://www.chinanews.com.cn/rss/china.xml
   play_music:
     music_dir: ./music
     music_ext:
