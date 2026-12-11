@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import os
 import time
@@ -39,6 +40,7 @@ from .ring_touch_service import QRingTouchDaemon
 from .state_store import state_store, utc_now_iso
 from .utterance_store import utterance_store
 from .voice_config_manager import (
+    DDSD_MODE_IDS,
     VOICE_BY_ID,
     compose_system_prompt,
     get_console_settings,
@@ -93,6 +95,8 @@ async def _on_qring_arrive_home() -> None:
 
 _last_sos_trigger_ts: float = 0.0
 _esp32_c3_gateway_ip: str = os.getenv("ESP32_C3_GATEWAY_IP", "10.42.177.3").strip()
+_ddsd_events: deque[dict[str, Any]] = deque(maxlen=30)
+_ddsd_ignored_total: int = 0
 
 
 async def _on_qring_vitals_updated(res: dict[str, Any]) -> None:
@@ -279,7 +283,19 @@ class ConsoleSettingsIn(BaseModel):
     prompt_profile: PromptProfileIn | None = None
     prompt: str | None = None
     voiceprint_threshold: float | None = None
+    ddsd_mode: str | None = None
     skip_push: bool = False
+
+
+class DDSDEventIn(BaseModel):
+    text: str
+    decision: str = "IGNORE"
+    reason: str = ""
+    layer: str = "L2"
+    mode: str = "standard"
+    speaker_name: str = ""
+    rms: int = 0
+    latency_ms: int = 0
 
 
 class SpeakTestIn(BaseModel):
@@ -416,6 +432,9 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
         "实时血氧": f"{q.spo2_pct}%" if q.spo2_pct is not None else no_vital_hint,
         "安全状态": f"{rasc_cn}（{rasc.summary}）",
         "当前语音声线": cs["active_voice_info"]["name"],
+        "智能防插嘴(旁白拒识)": {"off": "已关闭", "standard": "标准模式(已开启)", "strict": "严格模式(已开启)"}.get(
+            cs.get("ddsd_mode", "standard"), "标准模式(已开启)"
+        ),
         "长期健康记忆档案": memory_bridge.format_for_context(max_items=10),
     }
     if local_songs:
@@ -523,6 +542,38 @@ async def get_chat_history(limit: int = Query(default=50, ge=1, le=120)) -> dict
 async def clear_chat_history() -> dict[str, Any]:
     utterance_store.clear_chat()
     return {"ok": True}
+
+
+@app.post("/api/ddsd/event", tags=["语音与实时对话"])
+async def ingest_ddsd_event(evt: DDSDEventIn) -> dict[str, Any]:
+    """记录并推送小灵静音过滤的旁白/电视/非指向性语音事件。"""
+    global _ddsd_ignored_total
+    _ddsd_ignored_total += 1
+    rec = {
+        "timestamp": utc_now_iso(),
+        "text": evt.text.strip(),
+        "decision": evt.decision,
+        "reason": evt.reason,
+        "layer": evt.layer,
+        "mode": evt.mode,
+        "speaker_name": evt.speaker_name or "未知说话人",
+        "rms": int(evt.rms),
+        "latency_ms": int(evt.latency_ms),
+        "total_ignored": _ddsd_ignored_total,
+    }
+    _ddsd_events.appendleft(rec)
+    event_bus.publish("ddsd_ignored", rec)
+    return {"ok": True, "event": rec, "total_ignored": _ddsd_ignored_total}
+
+
+@app.get("/api/ddsd/events", tags=["语音与实时对话"])
+async def list_ddsd_events() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "mode": get_console_settings()["ddsd_mode"],
+        "total_ignored": _ddsd_ignored_total,
+        "events": list(_ddsd_events),
+    }
 
 
 # ==============================================================================
@@ -819,6 +870,8 @@ async def console_update_settings(req: ConsoleSettingsIn) -> dict[str, Any]:
         resolved_voice_id = matched["id"]
     if resolved_voice_id and resolved_voice_id not in VOICE_BY_ID:
         raise HTTPException(status_code=400, detail=f"不支持的声线 ID：{resolved_voice_id}")
+    if req.ddsd_mode is not None and req.ddsd_mode not in DDSD_MODE_IDS:
+        raise HTTPException(status_code=400, detail=f"不支持的防插嘴模式：{req.ddsd_mode}")
 
     updated = save_console_settings(
         voice_id=resolved_voice_id,
@@ -826,6 +879,7 @@ async def console_update_settings(req: ConsoleSettingsIn) -> dict[str, Any]:
         prompt_profile=req.prompt_profile.model_dump(exclude_none=True) if req.prompt_profile else None,
         raw_prompt=req.prompt,
         voiceprint_threshold=req.voiceprint_threshold,
+        ddsd_mode=req.ddsd_mode,
     )
     hot_reload = None
     if not req.skip_push:
@@ -835,6 +889,7 @@ async def console_update_settings(req: ConsoleSettingsIn) -> dict[str, Any]:
         {
             "active_voice": updated["active_voice_info"]["name"],
             "llm_module": updated["llm_module"],
+            "ddsd_mode": updated["ddsd_mode"],
             "hot_reload": hot_reload,
         },
     )

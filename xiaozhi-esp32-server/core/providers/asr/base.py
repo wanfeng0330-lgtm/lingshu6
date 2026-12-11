@@ -166,19 +166,16 @@ class ASRProviderBase(ABC):
             if text_len > 0:
                 audio_snapshot = asr_audio_task.copy()
                 enqueue_asr_report(conn, enhanced_text, audio_snapshot)
-                # 灵枢智护：后台异步保存用户原始 16kHz WAV 语音（供智控台一键试听/录声纹 + 对话自动抽记忆，0ms 阻塞）
+                # 灵枢智护：计算本段 PCM 音量能量并暂存原始 16kHz WAV，仅当通过 3 层 DDSD 旁白拒识后
+                # 才由 startToChat() 上报 8002 对话流与自动记忆抽取，彻底避免电视/旁白污染记忆！
                 try:
-                    from core.lingshu_proactive import report_utterance_async
-                    captured_wav = wav_data if wav_data else (self._pcm_to_wav(combined_pcm_data) if combined_pcm_data else None)
-                    conn._last_asr_reported_text = content_for_length_check
-                    asyncio.create_task(
-                        report_utterance_async(
-                            conn.device_id,
-                            conn.session_id,
-                            content_for_length_check,
-                            speaker_name or "",
-                            captured_wav,
-                        )
+                    from core.utils.ddsd_gate import compute_pcm_rms
+
+                    pcm_bytes = combined_pcm_data or b"".join(audio_snapshot)
+                    conn._last_utterance_rms = compute_pcm_rms(pcm_bytes)
+                    conn._last_utterance_dur_ms = int(len(pcm_bytes) / 32) if pcm_bytes else 0
+                    conn._pending_utterance_wav = (
+                        wav_data if wav_data else (self._pcm_to_wav(combined_pcm_data) if combined_pcm_data else None)
                     )
                 except Exception:
                     pass

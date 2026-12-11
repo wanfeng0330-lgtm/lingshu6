@@ -81,6 +81,7 @@ Intent:
     - lingshu_search_tcm_knowledge
     - lingshu_remember_health_note
     - lingshu_switch_voice
+    - lingshu_set_ddsd_mode
     - get_weather
     - handle_exit_intent
     - play_music
@@ -95,4 +96,6 @@ plugins:
     - .ogg
     - .p3
     refresh_time: 5
+ddsd:
+  mode: standard
 close_connection_no_voice_time: 45

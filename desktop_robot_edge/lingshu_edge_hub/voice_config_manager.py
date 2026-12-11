@@ -192,6 +192,13 @@ LLM_CATALOG = [
     {"id": "Qwen38Flash", "model_name": "qwen3.8-flash", "label": "千问 3.8 Flash（0.96s 更强文采与养生知识）"},
 ]
 
+DDSD_MODES = [
+    {"id": "off", "label": "关闭（全部回复）", "desc": "关闭旁白拒识，所有清晰语音均正常回复"},
+    {"id": "standard", "label": "标准（推荐）", "desc": "融合声纹+雷达+语义，静默拦截电视/旁白/接电话"},
+    {"id": "strict", "label": "严格（聚会/看电视）", "desc": "强拦截未知说话人与非直接提问，连续2次旁白自动回待命"},
+]
+DDSD_MODE_IDS = {m["id"] for m in DDSD_MODES}
+
 # ==============================================================================
 # 2. 结构化提示词编排选项（参考官方小智 agent-base-prompt 去人机精髓）
 # ==============================================================================
@@ -346,7 +353,7 @@ DEFAULT_SAFETY_RULES = (
     "1. 【短句口语·零人机味】每次回复只聊 1 到 3 句活生生的大白话（约 25 到 65 字），严禁说“作为AI/机器人”“根据您的数据/情况”“建议如下”“第一/第二/第三”“需要注意的是”“请问还有什么可以帮您”“祝您身体健康”等客服套话；严禁输出括号动作、Markdown 星号、列表号或 HOME/GREEN 等英文词。\n"
     "2. 【硬件与工具在线感知铁律】务必看清实时上下文里的「当前真实在线可用的功能」与「当前未接硬件/不在线的功能」：凡是标注未接硬件或不在线的设备/功能（如热敷腰带、香薰机、智能药盒、毫米波雷达、机械臂），绝对不要主动提及，更不要主动问用户“要不要打开”！只有用户主动提起时才按角色口吻实话实说“这玩意儿咱还没接上线呢”，绝不调用不存在的工具。\n"
     "3. 【数据说人话与安全底线】聊到指环心率电量或中医知识时用你的地道口吻转述成大白话；平时绝不提什么安全分级，若真触发红色高危预警立刻收起贫嘴认真安抚并提醒休息或联系家人；遇胸痛、呼吸困难、晕厥立刻提醒打 120；只做居家养生参考，不做临床确诊开药。\n"
-    "4. 【按需调用在线工具】点歌/听音乐用 play_music；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用 lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用 lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；取消指环求助用 lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。\n"
+    "4. 【按需调用在线工具】点歌/听音乐用 play_music；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用 lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用 lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；开关智能防插嘴/旁白拒识用 lingshu_set_ddsd_mode；取消指环求助用 lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。\n"
     "5. 【严禁复读与套话铁律】严禁连续两轮复用相同的开头或结尾套话（禁止反复说“这话说得挺玄乎”“要不咱换个轻松的调调”之类复读模板），遇到没听清或无厘头碎语每次换自然不同的简短回应。"
 )
 
@@ -455,6 +462,8 @@ def get_console_settings() -> dict[str, Any]:
     llm_key = cfg.get("selected_module", {}).get("LLM") or "QwenFlash"
     compiled_prompt = cfg.get("prompt") or compose_system_prompt(profile)
     vp_cfg = cfg.get("voiceprint", {})
+    raw_ddsd = prefs.get("ddsd_mode") or (cfg.get("ddsd") or {}).get("mode") or "standard"
+    ddsd_mode = raw_ddsd if raw_ddsd in DDSD_MODE_IDS else "standard"
     return {
         "active_voice": voice_id,
         "active_voice_info": VOICE_BY_ID.get(voice_id, VOICE_CATALOG[0]),
@@ -463,6 +472,8 @@ def get_console_settings() -> dict[str, Any]:
         "prompt": compiled_prompt,
         "voiceprint_enabled": bool(vp_cfg.get("url")),
         "voiceprint_threshold": float(vp_cfg.get("similarity_threshold", 0.36)),
+        "ddsd_mode": ddsd_mode,
+        "ddsd_modes": DDSD_MODES,
         "voices": VOICE_CATALOG,
         "llms": LLM_CATALOG,
         "persona_tag_options": PERSONA_TAG_OPTIONS,
@@ -480,10 +491,13 @@ def save_console_settings(
     raw_prompt: str | None = None,
     voiceprint_speakers: list[str] | None = None,
     voiceprint_threshold: float | None = None,
+    ddsd_mode: str | None = None,
 ) -> dict[str, Any]:
     prefs = _load_prefs()
     if voice_id and voice_id in VOICE_BY_ID:
         prefs["active_voice"] = voice_id
+    if ddsd_mode and ddsd_mode in DDSD_MODE_IDS:
+        prefs["ddsd_mode"] = ddsd_mode
 
     compiled_prompt: str | None = None
     if prompt_profile is not None:
@@ -544,6 +558,14 @@ def save_console_settings(
                 vp["similarity_threshold"] = round(float(voiceprint_threshold), 2)
         elif voiceprint_threshold is not None:
             cfg.setdefault("voiceprint", {})["similarity_threshold"] = round(float(voiceprint_threshold), 2)
+
+        if ddsd_mode and ddsd_mode in DDSD_MODE_IDS:
+            cfg.setdefault("ddsd", {})["mode"] = ddsd_mode
+        elif "ddsd" not in cfg:
+            cfg["ddsd"] = {"mode": prefs.get("ddsd_mode", "standard")}
+        fc_funcs = cfg.setdefault("Intent", {}).setdefault("function_call", {}).setdefault("functions", [])
+        if isinstance(fc_funcs, list) and "lingshu_set_ddsd_mode" not in fc_funcs:
+            fc_funcs.append("lingshu_set_ddsd_mode")
 
         target.write_text(
             yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False, width=120),

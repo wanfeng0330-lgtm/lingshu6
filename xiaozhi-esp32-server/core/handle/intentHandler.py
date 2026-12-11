@@ -38,6 +38,10 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
     if await checkWakeupWords(conn, filtered_text):
         return True
 
+    # 确定性语音开关：智能防插嘴 / 旁白拒识 (off / standard / strict / query)
+    if await check_direct_ddsd_command(conn, text):
+        return True
+
     # 确定性本地点歌直通通道：彻底避免小模型嘴上说“给你放歌”却漏调 play_music 工具！
     if await check_direct_music_command(conn, text):
         return True
@@ -131,19 +135,23 @@ def _match_music_clause(raw_clause: str) -> str | None:
     if not s or any(w in s for w in _MUSIC_BLOCK_WORDS):
         return None
 
-    # 切歌 / 换歌 / 随机放歌（支持“放一首歌随便”“来首歌听听”及句尾“还真是放一首”等尾部随机词）
+    # 切歌 / 换歌 / 随机放歌 / 续播（支持“接着放”“继续放”“再来一首”“下一首”“放一首歌随便”等）
+    if s in ("下一首", "下首", "换一首", "换首歌", "再来一首", "再放一首", "切歌", "切一首", "接着放", "继续放"):
+        return "random"
     if re.fullmatch(
-        r"(?:你|请|帮我|给我|麻烦|再|重新)?(?:再|给我|帮我)?(?:随便|随机)?(?:放|播放|来|唱|听|换|切)(?:一?首|个|点)?(?:歌|歌曲|音乐|曲子|下一首|一首)(?:随便|随机|给我听|听听|听一下|听一听|吧|呗|呀)*",
+        r"(?:你|请|帮我|给我|麻烦|再|重新)?(?:再|给我|帮我)?(?:随便|随机)?(?:接着|继续|再)?(?:放|播放|来|唱|听|换|切)(?:一?首|个|点)?(?:歌|歌曲|音乐|曲子|下一首|下首|一首)?(?:随便|随机|给我听|听听|听一下|听一听|吧|呗|呀|啊|哦|哈)*",
         s,
-    ) or re.search(
-        r"(?:随便|随机)?(?:放|播放|来|唱|换|切)(?:一首|首歌|首音乐|首歌随便|一首歌随便|一首歌)$",
+    ) and any(k in s for k in ("接着", "继续", "再来", "再放", "再播", "再听", "再唱", "歌", "音乐", "曲", "一首", "下首")):
+        return "random"
+    if re.search(
+        r"(?:随便|随机)?(?:接着|继续|再)?(?:放|播放|来|唱|换|切)(?:一首|首歌|首音乐|首歌随便|一首歌随便|一首歌)$",
         s,
     ):
         return "random"
 
-    # 指定歌手或歌名：如“放一首林俊杰的歌”、“播放周杰伦的稻香”、“来首夜曲”、“我想听曹操”
+    # 指定歌手或歌名：如“放一首林俊杰的歌”、“播放周杰伦的稻香”、“接着放周杰伦”、“下一首放稻香”
     m = re.match(
-        r"^(?:你|请|我想|我要|帮我|给我|麻烦|再|重新){0,3}(?:随便|随机)?(?:放|播放|来|唱|点|听)(?:一?首|个|点)?(.+?)(?:给我听|听听|听一下|吧|呗|呀|好不好|行不行)?$",
+        r"^(?:你|请|我想|我要|帮我|给我|麻烦|再|重新){0,3}(?:随便|随机)?(?:接着|继续|再|下一首|下首)?(?:放|播放|来|唱|听|点歌|点一首|点首)(?:一?首|个)?(.+?)(?:给我听|听听|听一下|吧|呗|呀|啊|好不好|行不行)?$",
         s,
     )
     if not m:
@@ -151,11 +159,119 @@ def _match_music_clause(raw_clause: str) -> str | None:
     target = m.group(1).strip()
     target = re.sub(r"^(?:一?首|个|点|一下)", "", target).strip()
     target = re.sub(r"(?:的歌|的歌曲|歌曲|音乐|曲子|歌)$", "", target).strip()
-    if not target or target in ("随便", "随机"):
+    if not target or target in ("随便", "随机", "一首", "下一首", "下首"):
         return "random"
-    # 防止类似“听你说说话”、“放桌子上”被误匹配：只有明确含歌/音乐字样，或者目标命中曲库文件才放行
-    has_music_word = any(k in s for k in ("歌", "音乐", "曲", "播放", "切歌", "换一首"))
+    # 防止类似“听你说说话”、“放桌子上”被误匹配：只有明确含歌/音乐/续放字样，或者目标命中曲库文件才放行
+    has_music_word = any(k in s for k in ("歌", "音乐", "曲", "播放", "切歌", "换一首", "下一首", "下首", "接着放", "继续放", "再放"))
     return target if has_music_word else f"__CHECK_LIB__:{target}"
+
+
+_DDSD_KEYWORDS = ("防插嘴", "旁白拒识", "旁白过滤", "拒识模式", "智能防插嘴", "智能拒识", "别乱插嘴", "不乱插嘴")
+_DDSD_NON_CMD_WORDS = ("什么是", "什么意思", "原理", "怎么实现", "怎么做的", "为什么")
+
+
+def match_direct_ddsd_command(raw_text: str) -> str | None:
+    """识别语音控制“智能防插嘴 / 旁白拒识”开关指令：返回 'standard'|'strict'|'off'|'query'|None。"""
+    s = re.sub(r"[\s.,，。！？!?~～、;；:：]+", "", raw_text or "")
+    if not s or len(s) > 24:
+        return None
+    if not any(k in s for k in _DDSD_KEYWORDS):
+        return None
+    if any(w in s for w in _DDSD_NON_CMD_WORDS):
+        return None
+    if any(q in s for q in ("开了吗", "开着吗", "打开了吗", "开启了吗", "关了吗", "关闭了吗", "什么模式", "什么状态", "状态", "是不是开着")):
+        return "query"
+    if "严格" in s:
+        return "strict"
+    if any(w in s for w in ("关闭", "关掉", "关了", "关一下", "关上", "取消", "停用", "不用", "关防插嘴", "关旁白")) or s.startswith("关"):
+        return "off"
+    if any(w in s for w in ("打开", "开启", "启用", "开一下", "标准", "恢复", "正常", "调成标准", "调回标准")) or s.startswith("开"):
+        return "standard"
+    if "别乱插嘴" in s or "不乱插嘴" in s:
+        return "standard"
+    return None
+
+
+async def apply_ddsd_mode_change(conn: "ConnectionHandler | None", target_mode: str) -> dict:
+    """原地热更新 ws_server + 当前连接 + Edge Hub 的防插嘴模式（off/standard/strict）。"""
+    import os
+    import httpx
+
+    if target_mode not in ("off", "standard", "strict"):
+        target_mode = "standard"
+
+    if conn is not None and isinstance(getattr(conn, "config", None), dict):
+        conn.config.setdefault("ddsd", {})["mode"] = target_mode
+        if target_mode == "off":
+            conn._ddsd_ignore_streak = 0
+    try:
+        from core.lingshu_proactive import device_registry
+
+        ws_srv = getattr(device_registry, "ws_server", None)
+        if ws_srv is not None and isinstance(getattr(ws_srv, "config", None), dict):
+            ws_srv.config.setdefault("ddsd", {})["mode"] = target_mode
+    except Exception:
+        pass
+
+    edge_url = os.getenv("LINGSHU_EDGE_HUB_URL", "http://127.0.0.1:8002").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=2.5, trust_env=False) as client:
+            resp = await client.post(
+                f"{edge_url}/api/console/settings",
+                json={"ddsd_mode": target_mode, "skip_push": True},
+            )
+            resp.raise_for_status()
+            return {"ok": True, "mode": target_mode}
+    except Exception as exc:
+        return {"ok": False, "mode": target_mode, "error": str(exc)}
+
+
+async def check_direct_ddsd_command(conn: "ConnectionHandler", text: str) -> bool:
+    """语音直接开关或查询智能防插嘴/旁白拒识模式。"""
+    action = match_direct_ddsd_command(text)
+    if not action:
+        return False
+
+    from core.utils.ddsd_gate import get_ddsd_mode
+
+    mode_cn = {"off": "关闭", "standard": "标准", "strict": "严格防电视"}
+    if action == "query":
+        cur = get_ddsd_mode(conn)
+        reply = (
+            f"当前智能防插嘴是{mode_cn.get(cur, cur)}模式。"
+            + ("打开后电视声和旁边人聊天我都会忍住不乱插话，想改随时跟我说就行。" if cur == "off" else "旁边闲聊或电视广告我都会自动过滤，您要切换标准、严格或者关掉直接喊我一声就行。")
+        )
+    else:
+        await apply_ddsd_mode_change(conn, action)
+        if action == "off":
+            reply = "得嘞，已把智能防插嘴关掉，之后客厅里有动静我都会正常搭腔。"
+        elif action == "strict":
+            reply = "好嘞，已切到严格防插嘴模式！待会儿电视响或旁人聊天我都会牢牢忍住，只接您的话茬儿。"
+        else:
+            reply = "得嘞，智能防插嘴已打开为标准模式，您跟别人唠嗑或电视出声时我绝不乱插嘴。"
+
+    conn.logger.bind(tag=TAG).info(f"命中语音防插嘴控制直通通道: '{text}' -> {action}")
+    await send_stt_message(conn, text)
+    conn.client_abort = False
+    conn.sentence_id = str(uuid.uuid4().hex)
+    conn.dialogue.put(Message(role="user", content=text))
+    conn.dialogue.put(Message(role="assistant", content=reply))
+    if getattr(conn, "tts", None) and hasattr(conn.tts, "tts_text_queue"):
+        conn.tts.tts_text_queue.put(
+            TTSMessageDTO(sentence_id=conn.sentence_id, sentence_type=SentenceType.FIRST, content_type=ContentType.ACTION)
+        )
+        conn.tts.tts_text_queue.put(
+            TTSMessageDTO(
+                sentence_id=conn.sentence_id,
+                sentence_type=SentenceType.MIDDLE,
+                content_type=ContentType.TEXT,
+                content_detail=reply,
+            )
+        )
+        conn.tts.tts_text_queue.put(
+            TTSMessageDTO(sentence_id=conn.sentence_id, sentence_type=SentenceType.LAST, content_type=ContentType.ACTION)
+        )
+    return True
 
 
 def _extract_direct_music_query(raw_text: str) -> str | None:

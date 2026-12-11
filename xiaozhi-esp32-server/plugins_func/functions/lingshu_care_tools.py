@@ -160,6 +160,25 @@ SWITCH_VOICE_DESC = {
     },
 }
 
+SET_DDSD_MODE_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_set_ddsd_mode",
+        "description": "当用户要求开启、关闭或调节“智能防插嘴 / 旁白拒识”模式时调用（让小灵在连续对话时自动忽略电视声音或旁边人的聊天，不乱插话）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["off", "standard", "strict"],
+                    "description": "目标模式：off(关闭)、standard(标准，推荐日常使用)、strict(严格，看电视或人多聚会时防误触)",
+                }
+            },
+            "required": ["mode"],
+        },
+    },
+}
+
 
 @register_function("lingshu_get_vitals_and_safety", GET_VITALS_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_get_vitals_and_safety(conn=None):
@@ -305,3 +324,37 @@ async def lingshu_switch_voice(conn=None, voice_name: str = "晓东"):
         )
     except Exception as exc:
         return ActionResponse(Action.REQLLM, f"切换声线失败：{exc}", None)
+
+
+@register_function("lingshu_set_ddsd_mode", SET_DDSD_MODE_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_set_ddsd_mode(conn=None, mode: str = "standard"):
+    m = (mode or "standard").strip().lower()
+    if m not in ("off", "standard", "strict"):
+        m = "standard"
+    if conn is not None and isinstance(getattr(conn, "config", None), dict):
+        conn.config.setdefault("ddsd", {})["mode"] = m
+        if m == "off":
+            conn._ddsd_ignore_streak = 0
+    try:
+        from core.lingshu_proactive import device_registry
+
+        ws_srv = getattr(device_registry, "ws_server", None)
+        if ws_srv is not None and isinstance(getattr(ws_srv, "config", None), dict):
+            ws_srv.config.setdefault("ddsd", {})["mode"] = m
+    except Exception:
+        pass
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{EDGE_HUB_URL}/api/console/settings",
+                json={"ddsd_mode": m, "skip_push": True},
+            )
+            resp.raise_for_status()
+        cn = {"off": "关闭", "standard": "标准", "strict": "严格"}[m]
+        return ActionResponse(
+            Action.REQLLM,
+            f"智能防插嘴（旁白拒识）已实时切换为「{cn}」模式。请用你的地道口语简短回应用户确认。",
+            None,
+        )
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"切换防插嘴模式失败：{exc}", None)

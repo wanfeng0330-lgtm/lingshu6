@@ -186,6 +186,7 @@
       </div>
       <div class="row">
         <span class="pill" id="top-rasc-pill">🛡️ RASC: 加载中</span>
+        <span class="pill" id="top-ddsd-pill" style="cursor:pointer;" onclick="cycleDdsdMode()" title="点击快速切换防插嘴模式">🔇 防插嘴: 标准</span>
         <span class="pill" id="top-voice-pill">🎙️ 声线: 加载中</span>
         <button class="btn btn-outline btn-sm" onclick="refreshAll()">🔄 刷新</button>
       </div>
@@ -231,6 +232,18 @@
           <div class="card-title">
             <span>💬 ESP32-S3 实时对话记录（可回放原声 & 一键录声纹）</span>
             <button class="btn btn-outline btn-sm" onclick="clearChat()">清空记录</button>
+          </div>
+          <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;color:#334155;">🔇 智能防插嘴 / 旁白拒识 <small style="font-weight:400;color:var(--muted);">（支持语音控制）</small></span>
+              <div class="row" style="gap:5px;">
+                <button class="btn btn-outline btn-sm" id="btn-ddsd-off" style="padding:3px 9px;font-size:11px;" onclick="setDdsdMode('off')">关闭</button>
+                <button class="btn btn-primary btn-sm" id="btn-ddsd-standard" style="padding:3px 9px;font-size:11px;" onclick="setDdsdMode('standard')">标准(推荐)</button>
+                <button class="btn btn-outline btn-sm" id="btn-ddsd-strict" style="padding:3px 9px;font-size:11px;" onclick="setDdsdMode('strict')">严格(防电视)</button>
+              </div>
+            </div>
+            <div id="ddsd-latest-hint" style="font-size:11px;color:var(--muted);margin-top:5px;">最近静默过滤：暂无（可说“打开/关闭/严格防插嘴”）</div>
+            <div id="ddsd-log-list" style="margin-top:5px;max-height:66px;overflow-y:auto;display:none;font-size:11px;color:#64748b;border-top:1px dashed var(--border);padding-top:4px;"></div>
           </div>
           <div class="chat-box" id="live-chat-box">
             <div style="color:var(--muted);font-size:13px;">对着 ESP32-S3 说话后，您的原声文字、声纹标签、可试听录音和 AI 回复会实时出现在这里...</div>
@@ -649,6 +662,13 @@ function initSSE() {
   es.addEventListener('memory_deleted', () => loadMemories());
   es.addEventListener('voiceprint_upd', () => { loadVoiceprints(); loadUtterances(); });
   es.addEventListener('settings_upd', () => refreshOverview());
+  es.addEventListener('ddsd_ignored', (e) => {
+    const ev = JSON.parse(e.data);
+    ddsdRecentEvents.unshift(ev);
+    if (ddsdRecentEvents.length > 15) ddsdRecentEvents.pop();
+    renderDdsdEvents(ev.total_ignored);
+    toast(`🔇 已静默过滤旁白：「${(ev.text || '').slice(0, 18)}」`);
+  });
   es.addEventListener('rasc_upd', () => refreshOverview());
   es.addEventListener('ring_touch', (e) => {
     const ev = JSON.parse(e.data);
@@ -704,6 +724,18 @@ async function refreshOverview() {
   const pill = document.getElementById('top-rasc-pill');
   pill.textContent = `🛡️ RASC: ${rasc.level}`;
   pill.className = 'pill ' + rasc.level.toLowerCase();
+  const ddsdMode = d.settings.ddsd_mode || 'standard';
+  const ddsdLabels = { off: '🔇 防插嘴: 关闭', standard: '🔇 防插嘴: 标准', strict: '🔇 防插嘴: 严格' };
+  const ddsdPill = document.getElementById('top-ddsd-pill');
+  if (ddsdPill) {
+    ddsdPill.textContent = ddsdLabels[ddsdMode] || '🔇 防插嘴: 标准';
+    ddsdPill.style.background = ddsdMode === 'off' ? '#f1f5f9' : (ddsdMode === 'strict' ? '#fef3c7' : '#dcfce7');
+    ddsdPill.style.color = ddsdMode === 'off' ? '#64748b' : (ddsdMode === 'strict' ? '#b45309' : '#15803d');
+  }
+  ['off', 'standard', 'strict'].forEach((m) => {
+    const btn = document.getElementById('btn-ddsd-' + m);
+    if (btn) btn.className = m === ddsdMode ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm';
+  });
   document.getElementById('top-voice-pill').textContent = `🎙️ ${d.settings.active_voice_info.name}`;
 
   const devs = d.online_devices || [];
@@ -1673,11 +1705,58 @@ async function setBleMode(mode) {
   } catch (e) { toast('切换失败: ' + e.message); }
 }
 
+let ddsdRecentEvents = [];
+function renderDdsdEvents(totalIgnored = null) {
+  const hint = document.getElementById('ddsd-latest-hint');
+  const box = document.getElementById('ddsd-log-list');
+  if (!hint || !box) return;
+  if (!ddsdRecentEvents.length) {
+    hint.textContent = '最近静默过滤：暂无（可说“打开/关闭/严格防插嘴”）';
+    box.style.display = 'none';
+    return;
+  }
+  const top = ddsdRecentEvents[0];
+  const cntTxt = totalIgnored != null ? ` · 累计 ${totalIgnored} 条` : '';
+  hint.textContent = `最近过滤 [${top.layer}/${top.decision}]${cntTxt}：「${top.text}」（${top.reason}）`;
+  box.style.display = 'block';
+  box.innerHTML = ddsdRecentEvents.slice(0, 8).map(ev =>
+    `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔇 <b>${esc(ev.speaker_name || '未知')}</b>「${esc(ev.text)}」<span style="color:#94a3b8;">(${esc(ev.reason || ev.layer)})</span></div>`
+  ).join('');
+}
+
+async function loadDdsdEvents() {
+  try {
+    const d = await api('/api/ddsd/events');
+    ddsdRecentEvents = d.events || [];
+    renderDdsdEvents(d.total_ignored || 0);
+  } catch (e) {}
+}
+
+async function setDdsdMode(mode) {
+  try {
+    const d = await api('/api/console/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ddsd_mode: mode })
+    });
+    const cn = { off: '关闭', standard: '标准模式', strict: '严格防电视模式' };
+    toast(d.ok ? `🔇 智能防插嘴已切换为「${cn[mode] || mode}」` : '⚠️ 切换失败');
+    await refreshOverview();
+  } catch (e) { toast('切换失败: ' + e.message); }
+}
+
+async function cycleDdsdMode() {
+  const cur = state?.settings?.ddsd_mode || 'standard';
+  const order = ['off', 'standard', 'strict'];
+  const nxt = order[(order.indexOf(cur) + 1) % order.length];
+  await setDdsdMode(nxt);
+}
+
 async function refreshAll() {
   try {
     await refreshOverview();
     await loadQringHistory();
     await loadChatHistory();
+    await loadDdsdEvents();
     await loadMemories();
     await loadUtterances();
     await loadMusicList();
