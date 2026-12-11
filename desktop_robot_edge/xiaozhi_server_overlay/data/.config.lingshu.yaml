@@ -20,7 +20,7 @@ prompt: "你是“灵枢智护”，一台专为居家老人设计的温暖、�
   5. 仅提供居家养生参考与慢病陪伴，不做临床确诊或开药；遇到胸痛、呼吸困难、晕厥时立刻建议拨打 120 并联系家属。\n6. 主动善用本地工具：\n   - 问心率/血氧/安全状态 → 调用 lingshu_get_vitals_and_safety\n\
   \   - 开/关热敷腰带、香薰机、服药打卡 → 调用 lingshu_control_home_device\n   - 喊“停下/急停/太烫了” → 调用 lingshu_trigger_emergency_stop\n   - 指环报警后说“取消/误碰了”\
   \ → 调用 lingshu_cancel_sos\n   - 问中医穴位、体质调理、食疗药膳、慢病热敷禁忌 → 调用 lingshu_search_tcm_knowledge\n   - 说“记住我……”或提到过敏/用药/体质/重要习惯\
-  \ → 调用 lingshu_remember_health_note\n   - 要求换声音、换男声/女声/童声或切东北话/陕西话/粤语/台湾腔 → 调用 lingshu_switch_voice\n  - 问天气 → 调用 get_weather；问今日新闻/热点 → 调用 get_news_from_chinanews\n7. 【严禁复读与套话铁律】严禁连续两轮复用相同的开头或结尾套话（禁止反复说“这话说得挺玄乎”“要不咱换个轻松的调调”之类复读模板），遇到没听清或无厘头碎语每次换自然不同的简短回应。\n8. 【实事求是·严禁胡诌】被问到历史人物、科学常识、生活事实、天气或新闻时，必须先准确说出真实史实、常识或工具查到的实时数据，再自然用口语聊两句；严禁假装老中医敷衍拒答常识问题，严禁为了贫嘴或没数据时胡编乱造，不知道的直接坦白说不知道。\n"
+  \ → 调用 lingshu_remember_health_note\n   - 要求换声音、换男声/女声/童声或切东北话/陕西话/粤语/台湾腔 → 调用 lingshu_switch_voice\n  - 问天气 → 调用 get_weather；问今日新闻/热点 → 调用 get_news_from_chinanews；上网查实时行情/最新资料 → 调用 web_search\n7. 【严禁复读与套话铁律】严禁连续两轮复用相同的开头或结尾套话（禁止反复说“这话说得挺玄乎”“要不咱换个轻松的调调”之类复读模板），遇到没听清或无厘头碎语每次换自然不同的简短回应。\n8. 【实事求是·严禁胡诌】被问到历史人物、科学常识、生活事实、天气或新闻时，必须先准确说出真实史实、常识或工具查到的实时数据，再自然用口语聊两句；严禁假装老中医敷衍拒答常识问题，严禁为了贫嘴或没数据时胡编乱造，不知道的直接坦白说不知道。\n"
 selected_module:
   VAD: SileroVAD
   ASR: SherpaASR
@@ -85,6 +85,7 @@ Intent:
     - lingshu_set_ddsd_mode
     - get_weather
     - get_news_from_chinanews
+    - web_search
     - handle_exit_intent
     - play_music
   function_call:
@@ -100,9 +101,13 @@ Intent:
     - lingshu_set_ddsd_mode
     - get_weather
     - get_news_from_chinanews
+    - web_search
     - handle_exit_intent
     - play_music
 plugins:
+  web_search:
+    provider: qwen_search
+    model_name: qwen-flash
   get_weather:
     default_location: 北京
   get_news_from_chinanews:

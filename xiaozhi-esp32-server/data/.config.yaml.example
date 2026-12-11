@@ -51,7 +51,7 @@ prompt: '# Role: 热情爽朗的京味青年
 
   3. 【数据说人话与安全底线】聊到指环心率电量或中医知识时用你的地道口吻转述成大白话；平时绝不提什么安全分级，若真触发红色高危预警立刻收起贫嘴认真安抚并提醒休息或联系家人；遇胸痛、呼吸困难、晕厥立刻提醒打 120；只做居家养生参考，不做临床确诊开药。
 
-  4. 【按需调用在线工具】点歌/听音乐用 play_music；查天气用 get_weather；查实时新闻用 get_news_from_chinanews；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用
+  4. 【按需调用在线工具】点歌/听音乐用 play_music；查天气用 get_weather；查实时新闻用 get_news_from_chinanews；上网查最新实时资料/行情用 web_search；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用
   lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用 lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；开关智能防插嘴/旁白拒识用 lingshu_set_ddsd_mode；取消指环求助用
   lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。
 
@@ -133,6 +133,7 @@ Intent:
     - lingshu_set_ddsd_mode
     - get_weather
     - get_news_from_chinanews
+    - web_search
     - handle_exit_intent
     - play_music
   function_call:
@@ -148,10 +149,14 @@ Intent:
     - lingshu_set_ddsd_mode
     - get_weather
     - get_news_from_chinanews
+    - web_search
     - handle_exit_intent
     - play_music
 delete_audio: true
 plugins:
+  web_search:
+    provider: qwen_search
+    model_name: qwen-flash
   get_weather:
     default_location: 北京
   get_news_from_chinanews:
