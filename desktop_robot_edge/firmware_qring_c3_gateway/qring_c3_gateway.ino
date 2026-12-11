@@ -89,6 +89,20 @@ volatile bool g_auto_hr_enabled      = false;
 volatile int  g_auto_hr_interval_min = 30;
 volatile bool g_auto_spo2_enabled    = false;
 
+// HTTP 服务与 0x3B/0x02 触控寄存器诊断状态
+bool          g_http_started    = false;
+String        g_last_reg_3b     = "";
+String        g_last_reg_02     = "";
+String        g_hid_report_map_hex = "";
+uint8_t       g_last_3b_raw[16] = {0};
+bool          g_has_3b_raw      = false;
+volatile bool g_need_query_3b   = false;
+volatile bool g_need_set_3b     = false;
+uint8_t       g_pending_3b_b2   = 0x00;
+uint8_t       g_pending_3b_b3   = 0x00;
+uint8_t       g_pending_3b_b4   = 0x00;
+uint8_t       g_pending_3b_b5   = 0x00;
+
 // 历史缓存接收缓冲（0x15 心率 288x5min / 0x43 步数 48x30min / BigData 睡眠与血氧）
 static uint8_t  g_hr5m_raw[320];
 static volatile int  g_hr5m_expected_pkts = 0;
@@ -117,6 +131,14 @@ static bool     g_touch_pressing   = false;
 static int32_t  g_touch_sum_dy     = 0;
 static uint32_t g_tap_times[8]     = {0};
 static int      g_tap_count        = 0;
+
+// 8 字节 0x0D/0x04 触摸屏 Digitizer 轨迹追踪状态（精确解码 0x2A4B 并过滤晃动宏）
+static bool     g_ts_active   = false;
+static uint16_t g_ts_start_x  = 0;
+static uint16_t g_ts_start_y  = 0;
+static uint16_t g_ts_last_x   = 0;
+static uint16_t g_ts_last_y   = 0;
+static int      g_ts_frames   = 0;
 
 struct GestureEvent {
     char name[24];
@@ -244,6 +266,26 @@ static String bytesToHex(const uint8_t* buf, size_t len) {
     return out;
 }
 
+static void recordTapAndMaybeSos(const char* tag, uint32_t now_ms) {
+    int write_idx = 0;
+    for (int i = 0; i < g_tap_count; ++i) {
+        if (now_ms - g_tap_times[i] <= TAP_WINDOW_MS) {
+            g_tap_times[write_idx++] = g_tap_times[i];
+        }
+    }
+    if (write_idx < 8) g_tap_times[write_idx++] = now_ms;
+    g_tap_count = write_idx;
+
+    if (g_tap_count >= 3) {
+        g_tap_count = 0;
+        Serial.printf("[%s] >>> TRIPLE_TAP_SOS (3/3) <<<\n", tag);
+        enqueueGesture("TRIPLE_TAP_SOS", 3);
+    } else {
+        Serial.printf("[%s] TAP (%d/3)\n", tag, g_tap_count);
+        enqueueGesture("TAP", g_tap_count);
+    }
+}
+
 static void feedMouseTouch(bool btn_down, int16_t dx, int16_t dy, uint32_t now_ms) {
     if (abs(dx) >= 500 || abs(dy) >= 500) return;
 
@@ -271,24 +313,57 @@ static void feedMouseTouch(bool btn_down, int16_t dx, int16_t dy, uint32_t now_m
             enqueueGesture("SWIPE_DOWN", 0);
             return;
         }
+        recordTapAndMaybeSos("HID-Touch", now_ms);
+    }
+}
 
-        int write_idx = 0;
-        for (int i = 0; i < g_tap_count; ++i) {
-            if (now_ms - g_tap_times[i] <= TAP_WINDOW_MS) {
-                g_tap_times[write_idx++] = g_tap_times[i];
-            }
-        }
-        if (write_idx < 8) g_tap_times[write_idx++] = now_ms;
-        g_tap_count = write_idx;
+static void feedTouchScreenDigitizer(const uint8_t* data, size_t len, uint32_t now_ms) {
+    if (len < 7) return;
+    bool tip_down = (data[0] & 0x01) != 0;
+    uint16_t abs_x = static_cast<uint16_t>(data[2] | (data[3] << 8));
+    uint16_t abs_y = static_cast<uint16_t>(data[4] | (data[5] << 8));
+    uint8_t contacts = data[6];
 
-        if (g_tap_count >= 3) {
-            g_tap_count = 0;
-            Serial.println("[HID-Touch] >>> TRIPLE_TAP_SOS (3/3) <<<");
-            enqueueGesture("TRIPLE_TAP_SOS", 3);
+    if (tip_down && contacts > 0) {
+        if (!g_ts_active) {
+            g_ts_active = true;
+            g_ts_start_x = g_ts_last_x = abs_x;
+            g_ts_start_y = g_ts_last_y = abs_y;
+            g_ts_frames = 1;
         } else {
-            Serial.printf("[HID-Touch] TAP (%d/3)\n", g_tap_count);
-            enqueueGesture("TAP", g_tap_count);
+            g_ts_last_x = abs_x;
+            g_ts_last_y = abs_y;
+            g_ts_frames++;
         }
+        return;
+    }
+
+    if (!g_ts_active) return;
+    g_ts_active = false;
+    int32_t dx = static_cast<int32_t>(g_ts_last_x) - static_cast<int32_t>(g_ts_start_x);
+    int32_t dy = static_cast<int32_t>(g_ts_last_y) - static_cast<int32_t>(g_ts_start_y);
+
+    // 精准拦截 R08 固件由晃动/步数误触发的硬编码上滑宏 (X=2048, Y: 2872->112)
+    if (g_ts_start_x == 2048 && g_ts_start_y == 2872 && g_ts_last_y == 112) {
+        Serial.printf("[HID-TS] Ignored ring firmware shake-swipe macro (X=%u Y:%u->%u frames=%d)\n",
+                      g_ts_start_x, g_ts_start_y, g_ts_last_y, g_ts_frames);
+        return;
+    }
+
+    if (dy <= -200) {
+        g_tap_count = 0;
+        Serial.printf("[HID-TS] SWIPE_UP (Y:%u->%u dy=%ld)\n", g_ts_start_y, g_ts_last_y, (long)dy);
+        enqueueGesture("SWIPE_UP", 0);
+        return;
+    }
+    if (dy >= 200) {
+        g_tap_count = 0;
+        Serial.printf("[HID-TS] SWIPE_DOWN (Y:%u->%u dy=%ld)\n", g_ts_start_y, g_ts_last_y, (long)dy);
+        enqueueGesture("SWIPE_DOWN", 0);
+        return;
+    }
+    if (abs(dx) < 150 && abs(dy) < 150) {
+        recordTapAndMaybeSos("HID-TS", now_ms);
     }
 }
 
@@ -302,7 +377,23 @@ static void onHidNotify(NimBLERemoteCharacteristic* pChar, uint8_t* data, size_t
             break;
         }
     }
+    bool nonzero = false;
+    for (size_t i = 0; i < len; ++i) {
+        if (data[i] != 0) {
+            nonzero = true;
+            break;
+        }
+    }
+    if (nonzero) {
+        Serial.printf("[HID-RAW] h=0x%02X mouse=%d len=%u hex=%s\n",
+                      handle, is_mouse ? 1 : 0, (unsigned)len, bytesToHex(data, len).c_str());
+    }
     if (!is_mouse) return; // 吞掉 Col02 摇手腕多媒体劫持键
+
+    if (len == 7 || len == 8) {
+        feedTouchScreenDigitizer(data, len, millis());
+        return;
+    }
 
     bool btn_left = (data[0] & 0x01) != 0;
     int16_t dx = 0, dy = 0;
@@ -353,6 +444,15 @@ static void onRingNotify(NimBLERemoteCharacteristic* /*pChar*/, uint8_t* data, s
     if (cmd == 0x03 && data[1] <= 100) {
         g_battery_pct = data[1];
         Serial.printf("[QRing] Battery = %d%%\n", g_battery_pct);
+    } else if (cmd == 0x3B) {
+        g_last_reg_3b = bytesToHex(data, 16);
+        memcpy(g_last_3b_raw, data, 16);
+        g_has_3b_raw = true;
+        Serial.printf("[QRing] Reg 0x3B -> %s (sub=%02X B2=%02X B3=%02X B4=%02X B5=%02X)\n",
+                      g_last_reg_3b.c_str(), data[1], data[2], data[3], data[4], data[5]);
+    } else if (cmd == 0x02) {
+        g_last_reg_02 = bytesToHex(data, 16);
+        Serial.printf("[QRing] Reg 0x02 -> %s\n", g_last_reg_02.c_str());
     } else if (cmd == 0x16) {
         // Auto-HR settings response: [0x16, 0x01/0x02, enabled(1=on,2=off), interval_min]
         g_auto_hr_enabled = (data[2] == 1);
@@ -453,6 +553,8 @@ class RingClientCallbacks : public NimBLEClientCallbacks {
         g_mouse_handle_cnt = 0;
         g_touch_pressing = false;
         g_touch_sum_dy = 0;
+        g_ts_active = false;
+        g_ts_frames = 0;
         Serial.println("[BLE] Disconnected from R08_1B01.");
     }
 };
@@ -472,6 +574,7 @@ static void ensureWifiConnected() {
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("[WiFi] Connected! IP = %s RSSI = %d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
         g_http_server.begin();
+        g_http_started = true;
         if (!g_ntp_started) {
             configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org");
             g_ntp_started = true;
@@ -577,6 +680,34 @@ static void handleLocalHttpRequests() {
         g_release_requested = true;
         g_release_until = millis() + 60000;
         body = "{\"ok\":true,\"released_sec\":60}";
+    } else if (req_line.indexOf("/query_3b") >= 0) {
+        g_need_query_3b = true;
+        body = "{\"ok\":true,\"queued\":\"query_3b\",\"reg_3b\":\"" + g_last_reg_3b + "\"}";
+    } else if (req_line.indexOf("/hid_map") >= 0) {
+        body = "{\"ok\":true,\"report_map_hex\":\"" + g_hid_report_map_hex
+             + "\",\"len\":" + String(g_hid_report_map_hex.length() / 2) + "}";
+    } else if (req_line.indexOf("/touch_cfg") >= 0) {
+        int b2_val = g_has_3b_raw ? g_last_3b_raw[2] : 0;
+        int b3_val = g_has_3b_raw ? g_last_3b_raw[3] : 2;
+        int b4_val = g_has_3b_raw ? g_last_3b_raw[4] : 0;
+        int b5_val = g_has_3b_raw ? g_last_3b_raw[5] : 0;
+        int i2 = req_line.indexOf("b2=");
+        if (i2 >= 0) b2_val = constrain(req_line.substring(i2 + 3).toInt(), 0, 255);
+        int i3 = req_line.indexOf("b3=");
+        if (i3 >= 0) b3_val = constrain(req_line.substring(i3 + 3).toInt(), 0, 255);
+        int i4 = req_line.indexOf("b4=");
+        if (i4 >= 0) b4_val = constrain(req_line.substring(i4 + 3).toInt(), 0, 255);
+        int i5 = req_line.indexOf("b5=");
+        if (i5 >= 0) b5_val = constrain(req_line.substring(i5 + 3).toInt(), 0, 255);
+        g_pending_3b_b2 = static_cast<uint8_t>(b2_val);
+        g_pending_3b_b3 = static_cast<uint8_t>(b3_val);
+        g_pending_3b_b4 = static_cast<uint8_t>(b4_val);
+        g_pending_3b_b5 = static_cast<uint8_t>(b5_val);
+        g_need_set_3b = true;
+        body = "{\"ok\":true,\"queued\":\"touch_cfg\",\"b2\":" + String(b2_val)
+             + ",\"b3\":" + String(b3_val)
+             + ",\"b4\":" + String(b4_val)
+             + ",\"b5\":" + String(b5_val) + "}";
     } else {
         body = "{\"ok\":true,\"connected\":" + String(g_ble_connected ? "true" : "false")
              + ",\"mode\":\"" + g_ble_mode + "\""
@@ -586,7 +717,12 @@ static void handleLocalHttpRequests() {
              + ",\"spo2_pct\":" + String(g_spo2_pct)
              + ",\"auto_hr_enabled\":" + String(g_auto_hr_enabled ? "true" : "false")
              + ",\"auto_hr_interval_min\":" + String(g_auto_hr_interval_min)
-             + ",\"auto_spo2_enabled\":" + String(g_auto_spo2_enabled ? "true" : "false") + "}";
+             + ",\"auto_spo2_enabled\":" + String(g_auto_spo2_enabled ? "true" : "false")
+             + ",\"c3_ip\":\"" + WiFi.localIP().toString() + "\""
+             + ",\"reg_3b\":\"" + g_last_reg_3b + "\""
+             + ",\"reg_02\":\"" + g_last_reg_02 + "\""
+             + ",\"mouse_handles\":" + String(g_mouse_handle_cnt)
+             + ",\"bonds\":" + String(NimBLEDevice::getNumBonds()) + "}";
     }
 
     cli.print("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
@@ -872,8 +1008,31 @@ static bool connectAndSubscribeRing(const NimBLEAddress& scan_addr) {
         return false;
     }
 
-    if (!g_client->secureConnection()) {
-        Serial.println("[BLE] secureConnection() warn (continuing GATT).");
+    bool sec_ok = g_client->secureConnection();
+    if (!sec_ok || !g_client->isConnected()) {
+        Serial.printf("[BLE] Bond desync detected (sec_ok=%d conn=%d bonds=%d) -> clearing stale NimBLE bonds & re-pairing!\n",
+                      sec_ok ? 1 : 0, g_client->isConnected() ? 1 : 0, NimBLEDevice::getNumBonds());
+        if (g_client->isConnected()) g_client->disconnect();
+        NimBLEDevice::deleteClient(g_client);
+        g_client = nullptr;
+        NimBLEDevice::deleteBond(target_addr);
+        NimBLEDevice::deleteAllBonds();
+        delay(400);
+
+        g_client = NimBLEDevice::createClient();
+        g_client->setClientCallbacks(&g_client_cbs, false);
+        g_client->setConnectTimeout(6);
+        Serial.printf("[BLE] Reconnecting fresh to R08_1B01 (%s) ...\n", target_addr.toString().c_str());
+        if (!g_client->connect(target_addr)) {
+            Serial.println("[BLE] Fresh reconnect failed (will retry next scan).");
+            return false;
+        }
+        if (!g_client->secureConnection() || !g_client->isConnected()) {
+            Serial.println("[BLE] Fresh secureConnection() warn.");
+            if (!g_client->isConnected()) return false;
+        } else {
+            Serial.println("[BLE] Fresh BLE bond established!");
+        }
     } else {
         Serial.println("[BLE] Secure BLE bond active!");
     }
@@ -890,6 +1049,10 @@ static bool connectAndSubscribeRing(const NimBLEAddress& scan_addr) {
             buildColmiPacket(pkt, 0x02, exit_cam, 1);
             g_qring_rx->writeValue(pkt, 16, false);
             delay(120);
+            const uint8_t rd_3b[1] = {0x01};
+            buildColmiPacket(pkt, 0x3B, rd_3b, 1);
+            g_qring_rx->writeValue(pkt, 16, false);
+            delay(250);
         }
     }
 
@@ -904,13 +1067,22 @@ static bool connectAndSubscribeRing(const NimBLEAddress& scan_addr) {
         }
     }
 
-    // 3) 订阅 0x1812 BLE HID 纯电容触控通道（吞掉 Col02 ReportID=4）
+    // 3) 订阅 0x1812 BLE HID 纯电容触控通道（吞掉 Col02 ReportID=4）+ 读取 0x2A4B Report Map
     g_mouse_handle_cnt = 0;
+    g_hid_report_map_hex = "";
     NimBLERemoteService* hidSvc = g_client->getService(NimBLEUUID((uint16_t)0x1812));
     if (hidSvc) {
         auto* chars = hidSvc->getCharacteristics(true);
         if (chars) {
             for (auto* c : *chars) {
+                Serial.printf("[HID-CHAR] uuid=%s h=0x%02X R=%d W=%d N=%d I=%d\n",
+                              c->getUUID().toString().c_str(), c->getHandle(),
+                              c->canRead()?1:0, c->canWrite()?1:0, c->canNotify()?1:0, c->canIndicate()?1:0);
+                if (c->getUUID().equals(NimBLEUUID((uint16_t)0x2A4B)) && c->canRead()) {
+                    std::string rmap = c->readValue();
+                    g_hid_report_map_hex = bytesToHex(reinterpret_cast<const uint8_t*>(rmap.data()), rmap.size());
+                    Serial.printf("[HID-MAP] 0x2A4B len=%u hex=%s\n", (unsigned)rmap.size(), g_hid_report_map_hex.c_str());
+                }
                 if (c->getUUID().equals(NimBLEUUID((uint16_t)0x2A4D)) && c->canNotify()) {
                     uint8_t rep_id = 0, rep_type = 0;
                     NimBLERemoteDescriptor* ref = c->getDescriptor(NimBLEUUID((uint16_t)0x2908));
@@ -921,9 +1093,13 @@ static bool connectAndSubscribeRing(const NimBLEAddress& scan_addr) {
                             rep_type = static_cast<uint8_t>(v[1]);
                         }
                     }
+                    bool added = false;
                     if ((rep_type == 1 || rep_type == 0) && rep_id != 4 && g_mouse_handle_cnt < 4) {
                         g_mouse_handles[g_mouse_handle_cnt++] = c->getHandle();
+                        added = true;
                     }
+                    Serial.printf("[HID] 0x2A4D handle=0x%02X rep_id=%u rep_type=%u -> %s\n",
+                                  c->getHandle(), rep_id, rep_type, added ? "MOUSE_TOUCH" : "MEDIA_IGNORED");
                     c->subscribe(true, onHidNotify);
                 }
             }
@@ -952,6 +1128,10 @@ void setup() {
 
 void loop() {
     if (WiFi.status() != WL_CONNECTED) ensureWifiConnected();
+    if (WiFi.status() == WL_CONNECTED && !g_http_started) {
+        g_http_server.begin();
+        g_http_started = true;
+    }
     handleLocalHttpRequests();
     flushPendingGestures();
 
@@ -967,6 +1147,28 @@ void loop() {
     // 状态 A：已连上 R08_1B01（居家常连守护态）
     if (g_ble_connected && g_client && g_client->isConnected()) {
         g_last_seen_ms = millis();
+        if (g_need_query_3b && g_qring_rx) {
+            g_need_query_3b = false;
+            uint8_t pkt[16];
+            const uint8_t rd[1] = {0x01};
+            buildColmiPacket(pkt, 0x3B, rd, 1);
+            g_qring_rx->writeValue(pkt, 16, false);
+            delay(250);
+        }
+        if (g_need_set_3b && g_qring_rx) {
+            g_need_set_3b = false;
+            uint8_t pkt[16];
+            const uint8_t cfg[5] = {0x02, g_pending_3b_b2, g_pending_3b_b3, g_pending_3b_b4, g_pending_3b_b5};
+            buildColmiPacket(pkt, 0x3B, cfg, 5);
+            g_qring_rx->writeValue(pkt, 16, false);
+            Serial.printf("[QRing] Sent Reg 0x3B write: B2=%02X B3=%02X B4=%02X B5=%02X\n",
+                          g_pending_3b_b2, g_pending_3b_b3, g_pending_3b_b4, g_pending_3b_b5);
+            delay(300);
+            const uint8_t rd[1] = {0x01};
+            buildColmiPacket(pkt, 0x3B, rd, 1);
+            g_qring_rx->writeValue(pkt, 16, false);
+            delay(300);
+        }
         if (g_need_measure_now) {
             g_need_measure_now = false;
             Serial.println("[QRing] On-demand live measurement + cache sync!");
