@@ -101,9 +101,13 @@ class TTSProvider(TTSProviderBase):
         self.fallback_edge_voice = (config.get("fallback_edge_voice") or "zh-CN-XiaoxiaoNeural").strip()
         self.audio_file_type = "wav"
         self.delete_audio_file = True
-        self._http_client = httpx.Client(
+        self._http_client = self._new_http_client()
+
+    def _new_http_client(self) -> httpx.Client:
+        return httpx.Client(
             trust_env=False,
-            timeout=httpx.Timeout(connect=6.0, read=float(self.tts_timeout), write=8.0, pool=5.0),
+            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=12.0),
+            timeout=httpx.Timeout(connect=5.0, read=10.0, write=8.0, pool=5.0),
         )
 
     def _is_edge_voice(self, voice: str) -> bool:
@@ -211,48 +215,64 @@ class TTSProvider(TTSProviderBase):
         total_pcm = 0
 
         try:
-            for pcm in self._iter_qwen_pcm_chunks(text, voice):
-                if getattr(self.conn, "client_abort", False):
-                    if getattr(self, "opus_encoder", None) is not None:
-                        self.opus_encoder.reset_state()
-                    logger.bind(tag=TAG).info("检测到用户打断，立即中止 Qwen3-TTS 流式合成")
+            for attempt in range(2):
+                try:
+                    for pcm in self._iter_qwen_pcm_chunks(text, voice):
+                        if getattr(self.conn, "client_abort", False):
+                            if getattr(self, "opus_encoder", None) is not None:
+                                self.opus_encoder.reset_state()
+                            logger.bind(tag=TAG).info("检测到用户打断，立即中止 Qwen3-TTS 流式合成")
+                            return
+
+                        if rem:
+                            pcm = bytes(rem) + pcm
+                            rem.clear()
+                        if len(pcm) % 2 == 1:
+                            rem.append(pcm[-1])
+                            pcm = pcm[:-1]
+                        if not pcm:
+                            continue
+
+                        if target_sr != 24000:
+                            pcm, rate_state = audioop.ratecv(pcm, 2, 1, 24000, target_sr, rate_state)
+                            if not pcm:
+                                continue
+
+                        if not sent_header:
+                            sent_header = True
+                            self.tts_audio_queue.put(
+                                (SentenceType.FIRST, None, original_text, getattr(self, "current_sentence_id", None))
+                            )
+                        if not first_audio_logged:
+                            first_audio_logged = True
+                            logger.bind(tag=TAG).info(
+                                f"Qwen3-TTS-Flash({voice}) 首包就绪 {time.perf_counter() - t0:.2f}s: {original_text}"
+                            )
+
+                        total_pcm += len(pcm)
+                        self.opus_encoder.encode_pcm_to_opus_stream(pcm, False, opus_handler)
+
+                    if sent_header and not getattr(self.conn, "client_abort", False):
+                        self.opus_encoder.encode_pcm_to_opus_stream(b"", True, opus_handler)
+                        logger.bind(tag=TAG).info(
+                            f"Qwen3-TTS-Flash({voice}) 流式完成 {time.perf_counter() - t0:.2f}s ({total_pcm}B): {original_text}"
+                        )
+                        return
+                    elif not sent_header:
+                        raise RuntimeError("Qwen3-TTS 未返回有效音频帧")
                     return
-
-                if rem:
-                    pcm = bytes(rem) + pcm
-                    rem.clear()
-                if len(pcm) % 2 == 1:
-                    rem.append(pcm[-1])
-                    pcm = pcm[:-1]
-                if not pcm:
-                    continue
-
-                if target_sr != 24000:
-                    pcm, rate_state = audioop.ratecv(pcm, 2, 1, 24000, target_sr, rate_state)
-                    if not pcm:
+                except Exception as inner_exc:
+                    if attempt == 0 and not sent_header and not getattr(self.conn, "client_abort", False):
+                        logger.bind(tag=TAG).info(
+                            f"Qwen3-TTS-Flash({voice}) 检测到长连接超时/断开，重建连接重试: {inner_exc}"
+                        )
+                        try:
+                            self._http_client.close()
+                        except Exception:
+                            pass
+                        self._http_client = self._new_http_client()
                         continue
-
-                if not sent_header:
-                    sent_header = True
-                    self.tts_audio_queue.put(
-                        (SentenceType.FIRST, None, original_text, getattr(self, "current_sentence_id", None))
-                    )
-                if not first_audio_logged:
-                    first_audio_logged = True
-                    logger.bind(tag=TAG).info(
-                        f"Qwen3-TTS-Flash({voice}) 首包就绪 {time.perf_counter() - t0:.2f}s: {original_text}"
-                    )
-
-                total_pcm += len(pcm)
-                self.opus_encoder.encode_pcm_to_opus_stream(pcm, False, opus_handler)
-
-            if sent_header and not getattr(self.conn, "client_abort", False):
-                self.opus_encoder.encode_pcm_to_opus_stream(b"", True, opus_handler)
-                logger.bind(tag=TAG).info(
-                    f"Qwen3-TTS-Flash({voice}) 流式完成 {time.perf_counter() - t0:.2f}s ({total_pcm}B): {original_text}"
-                )
-            elif not sent_header:
-                raise RuntimeError("Qwen3-TTS 未返回有效音频帧")
+                    raise
         except Exception as exc:
             logger.bind(tag=TAG).warning(
                 f"Qwen3-TTS-Flash({voice}) 合成异常，自动切换 EdgeTTS 兜底: {exc}"

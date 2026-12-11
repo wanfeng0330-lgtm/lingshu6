@@ -81,7 +81,7 @@ async def extract_and_store_memories(
 
     speaker_hint = f"（当前说话人：{speaker_name}）" if speaker_name and speaker_name != "未知说话人" else ""
     try:
-        async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
             resp = await client.post(
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
@@ -141,5 +141,5 @@ async def extract_and_store_memories(
                 pass
         return saved
     except Exception as exc:
-        logger.warning("对话自动记忆抽取异常（忽略不影响对话）: %s", exc)
+        logger.warning("对话自动记忆抽取异常（忽略不影响对话）: %r", exc)
         return []

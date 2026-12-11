@@ -29,6 +29,7 @@ from .proactive_bridge import (
     handle_rasc_consequences,
     push_proactive_speech,
     set_esp32_s3_ip,
+    start_lan_discovery_server,
     trigger_core_robot_estop,
 )
 from .qring_service import QRingMonitorService
@@ -145,13 +146,22 @@ qring_service = QRingMonitorService(
 ring_touch_daemon = QRingTouchDaemon(on_gesture=_on_ring_touch_gesture)
 
 
+def _set_c3_gateway_ip(ip: str) -> None:
+    global _esp32_c3_gateway_ip
+    if ip and ip != "127.0.0.1":
+        _esp32_c3_gateway_ip = ip
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    udp_transport = await start_lan_discovery_server(on_c3_ip=_set_c3_gateway_ip)
     qring_service.start()
     ring_touch_daemon.start(asyncio.get_running_loop())
     yield
     ring_touch_daemon.stop()
     await qring_service.stop()
+    if udp_transport is not None:
+        udp_transport.close()
 
 
 app = FastAPI(
@@ -301,6 +311,11 @@ class ChatEventIn(BaseModel):
 # ==============================================================================
 # 0. 仿 xiaozhi.me 私有智控台首页 & SSE 实时推送流
 # ==============================================================================
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon_empty() -> Response:
+    return Response(status_code=204)
+
+
 @app.get("/", response_class=HTMLResponse, tags=["智控台"])
 async def console_home() -> HTMLResponse:
     html_file = STATIC_DIR / "console.html"

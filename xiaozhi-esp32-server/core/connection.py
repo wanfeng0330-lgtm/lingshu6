@@ -1068,11 +1068,19 @@ class ConnectionHandler:
             self.sentence_id = current_sentence_id  # 更新共享属性
             self.dialogue.put(Message(role="user", content=query))
             # 若本轮不是由 ASR 录音上报（如 text/detect 模式），同步推送给 8002 对话流与自动记忆抽取
-            if query and getattr(self, "_last_asr_reported_text", None) != query and self.loop:
+            plain_q = query
+            if query and query.strip().startswith("{") and query.strip().endswith("}"):
+                try:
+                    q_obj = json.loads(query)
+                    if isinstance(q_obj, dict) and "content" in q_obj:
+                        plain_q = str(q_obj["content"])
+                except Exception:
+                    pass
+            if plain_q and getattr(self, "_last_asr_reported_text", None) != plain_q and self.loop:
                 try:
                     from core.lingshu_proactive import report_chat_event_async
                     asyncio.run_coroutine_threadsafe(
-                        report_chat_event_async("user", query, self.current_speaker or "", self.device_id or "", trigger_memory=True),
+                        report_chat_event_async("user", plain_q, self.current_speaker or "", self.device_id or "", trigger_memory=True),
                         self.loop,
                     )
                 except Exception:

@@ -57,37 +57,86 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
     return await process_intent_result(conn, intent_result, text)
 
 
+_EXIT_SILENT_WORDS = (
+    "闭嘴", "关机", "安静", "静音", "别说话", "别说了", "别出声", "退下", "休眠", "不要说话", "闭上嘴", "滚蛋",
+)
+_EXIT_GOODBYE_WORDS = ("再见", "拜拜", "不聊了", "先这样", "结束对话", "歇着吧", "待命吧", "好了退下")
+_EXIT_NEGATIONS = ("为什么", "怎么", "根本没", "没有", "吗", "么", "没关", "不会", "能不能", "别关")
+
+
+def match_direct_exit_intent(raw_text: str) -> str | None:
+    """识别明确的退出/闭嘴/关机指令：返回 'silent' | 'goodbye' | None。"""
+    s = re.sub(r"[\s.,，。！？!?~～、;；:：]+", "", raw_text or "")
+    if not s or len(s) > 14 or any(neg in s for neg in _EXIT_NEGATIONS):
+        return None
+    if any(w in s for w in _EXIT_SILENT_WORDS):
+        return "silent"
+    if any(w in s for w in _EXIT_GOODBYE_WORDS):
+        return "goodbye"
+    return None
+
+
 async def check_direct_exit(conn: "ConnectionHandler", text):
-    """检查是否有明确的退出命令"""
-    _, text = remove_punctuation_and_length(text)
+    """检查是否有明确的退出/闭嘴/关机命令（确定性直通挂断，杜绝嘴上答应却不退出）"""
+    _, cleaned = remove_punctuation_and_length(text)
     cmd_exit = conn.cmd_exit
     for cmd in cmd_exit:
-        if text == cmd:
-            conn.logger.bind(tag=TAG).info(f"识别到明确的退出命令: {text}")
+        if cleaned == cmd:
+            conn.logger.bind(tag=TAG).info(f"识别到明确的退出命令: {cleaned}")
             await send_stt_message(conn, text)
             await conn.close()
             return True
-    return False
+
+    exit_mode = match_direct_exit_intent(text)
+    if not exit_mode:
+        return False
+
+    conn.logger.bind(tag=TAG).info(f"命中确定性退出直通通道 ({exit_mode}): {text}")
+    await send_stt_message(conn, text)
+    if exit_mode == "silent" or not getattr(conn, "tts", None) or not hasattr(conn.tts, "tts_text_queue"):
+        await conn.close()
+        return True
+
+    conn.client_abort = False
+    conn.sentence_id = str(uuid.uuid4().hex)
+    conn.close_after_chat = True
+    conn.tts.tts_text_queue.put(
+        TTSMessageDTO(sentence_id=conn.sentence_id, sentence_type=SentenceType.FIRST, content_type=ContentType.ACTION)
+    )
+    conn.tts.tts_text_queue.put(
+        TTSMessageDTO(
+            sentence_id=conn.sentence_id,
+            sentence_type=SentenceType.MIDDLE,
+            content_type=ContentType.TEXT,
+            content_detail="好嘞，有事随时叫我。",
+        )
+    )
+    conn.tts.tts_text_queue.put(
+        TTSMessageDTO(sentence_id=conn.sentence_id, sentence_type=SentenceType.LAST, content_type=ContentType.ACTION)
+    )
+    return True
 
 
 
 _MUSIC_BLOCK_WORDS = ("吗", "么", "啥", "什么", "怎么", "为什么", "几首", "有哪些", "有没有", "是谁", "好听", "别放", "不要放", "停")
 
 
-def _extract_direct_music_query(raw_text: str) -> str | None:
-    """仅对非常明确的点歌/放歌/切歌口令直通触发，避免误拦截日常聊天。"""
-    s = (raw_text or "").strip()
+def _match_music_clause(raw_clause: str) -> str | None:
+    s = (raw_clause or "").strip()
     if not s or len(s) > 26:
         return None
     # 去掉开头的口语发语词与标点
-    s = re.sub(r"^(?:呃+|嗯+|哎呀|哎|喂|那个|小灵小灵|小灵|小智|你好)[，,、\s]*", "", s)
+    s = re.sub(r"^(?:呃+|嗯+|哎呀|哎|喂|那个|然后|对了|小灵小灵|小灵|小智|你好)[，,、\s]*", "", s)
     s = re.sub(r"[，,。！？!?~～\s]+$", "", s).strip()
     if not s or any(w in s for w in _MUSIC_BLOCK_WORDS):
         return None
 
-    # 切歌 / 换歌 / 随机放歌
+    # 切歌 / 换歌 / 随机放歌（支持“放一首歌随便”“来首歌听听”及句尾“还真是放一首”等尾部随机词）
     if re.fullmatch(
-        r"(?:你|请|帮我|给我|麻烦|再|重新)?(?:再|给我|帮我)?(?:随便|随机)?(?:放|播放|来|唱|听|换|切)(?:一?首|个|点)?(?:歌|歌曲|音乐|曲子|下一首|一首)(?:给我听|听听|听一下|听一听|吧|呗|呀)*",
+        r"(?:你|请|帮我|给我|麻烦|再|重新)?(?:再|给我|帮我)?(?:随便|随机)?(?:放|播放|来|唱|听|换|切)(?:一?首|个|点)?(?:歌|歌曲|音乐|曲子|下一首|一首)(?:随便|随机|给我听|听听|听一下|听一听|吧|呗|呀)*",
+        s,
+    ) or re.search(
+        r"(?:随便|随机)?(?:放|播放|来|唱|换|切)(?:一首|首歌|首音乐|首歌随便|一首歌随便|一首歌)$",
         s,
     ):
         return "random"
@@ -107,6 +156,23 @@ def _extract_direct_music_query(raw_text: str) -> str | None:
     # 防止类似“听你说说话”、“放桌子上”被误匹配：只有明确含歌/音乐字样，或者目标命中曲库文件才放行
     has_music_word = any(k in s for k in ("歌", "音乐", "曲", "播放", "切歌", "换一首"))
     return target if has_music_word else f"__CHECK_LIB__:{target}"
+
+
+def _extract_direct_music_query(raw_text: str) -> str | None:
+    """支持整句或句尾分句（如“被打尾了是吗？放一首歌随便。”）明确点歌直通触发，避免误拦截日常聊天。"""
+    full = (raw_text or "").strip()
+    if not full:
+        return None
+    res = _match_music_clause(full)
+    if res:
+        return res
+    clauses = [c.strip() for c in re.split(r"[，,。！？!?；;]+", full) if c.strip()]
+    if len(clauses) >= 2:
+        for tail in (clauses[-1], clauses[-2] + clauses[-1]):
+            res = _match_music_clause(tail)
+            if res:
+                return res
+    return None
 
 
 async def check_direct_music_command(conn: "ConnectionHandler", text: str) -> bool:

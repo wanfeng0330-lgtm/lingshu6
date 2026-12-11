@@ -160,8 +160,12 @@ class Dialogue:
         for m in complete_fewshot:
             self.getMessages(m, dialogue)
 
-        # 第三段：实际对话历史（不含 few-shot）
+        # 第三段：实际对话历史（仅保留最近 16 条 / 8 轮，防轻量模型被历史套话拖入复读死循环）
         actual_messages = [m for m in non_system_messages if not m.is_temporary]
+        if len(actual_messages) > 16:
+            actual_messages = actual_messages[-16:]
+            while actual_messages and actual_messages[0].role == "tool":
+                actual_messages.pop(0)
         complete_actual = self._ensure_tool_calls_complete(actual_messages)
         for m in complete_actual:
             self.getMessages(m, dialogue)

@@ -1,3 +1,4 @@
+import re
 import time
 import json
 import asyncio
@@ -40,10 +41,25 @@ async def resume_vad_detection(conn: "ConnectionHandler"):
     conn.just_woken_up = False
 
 
+def _is_asr_noise_garbage(raw: str) -> bool:
+    """过滤极短单字符杂音（如 'W.'）及含韩文/日文假名但缺乏中文的乱码误识别（如 '農죠노就'）。"""
+    s = re.sub(r"[\s.,，。！？!?~～、;；:：\"'()（）\[\]-]+", "", raw or "")
+    if not s:
+        return True
+    if len(s) <= 1 and s.isascii():
+        return True
+    if re.search(r"[\uac00-\ud7af\u3040-\u30ff]", s):
+        zh_chars = re.findall(r"[\u4e00-\u9fff]", s)
+        if len(zh_chars) < 4:
+            return True
+    return False
+
+
 async def startToChat(conn: "ConnectionHandler", text):
     # 检查输入是否是JSON格式（包含说话人信息）
     speaker_name = None
     actual_text = text
+    plain_check = text
     prev_speaker = getattr(conn, "current_speaker", None)
 
     try:
@@ -53,6 +69,7 @@ async def startToChat(conn: "ConnectionHandler", text):
             if "speaker" in data and "content" in data:
                 speaker_name = data["speaker"]
                 actual_content = data["content"]
+                plain_check = actual_content
                 conn.logger.bind(tag=TAG).info(f"解析到说话人信息: {speaker_name} (上一轮: {prev_speaker})")
 
                 # 只要是「未知说话人」、或「切换了说话人」(如 A->B->A)、或「询问身份」(我是谁/认识我吗)，
@@ -75,9 +92,14 @@ async def startToChat(conn: "ConnectionHandler", text):
                 # FunASR 等返回 {"content","language","emotion"}：只把识别正文交给 LLM，
                 # 否则整段 JSON 会进入对话历史
                 actual_text = data["content"]
+                plain_check = actual_text
     except (json.JSONDecodeError, KeyError):
         # 如果解析失败，继续使用原始文本
         pass
+
+    if _is_asr_noise_garbage(plain_check):
+        conn.logger.bind(tag=TAG).info(f"过滤 ASR 背景杂音/乱码，跳过本轮回复: {plain_check!r}")
+        return
 
     # 保存说话人信息到连接对象
     if speaker_name:

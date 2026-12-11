@@ -1,5 +1,3 @@
-# 灵枢智护 V5.3 · 私有小智语音后端配置模板
-# 复制本文件为 .config.yaml 后填入你的千问 API Key（.config.yaml 已被 .gitignore 忽略）
 server:
   ip: 0.0.0.0
   port: 8001
@@ -15,7 +13,7 @@ voiceprint:
   url: http://127.0.0.1:8002/voiceprint/health?key=lingshu-local-vp-key
   speakers:
   - default_user,主人,默认家庭成员
-  similarity_threshold: 0.52
+  similarity_threshold: 0.36
 prompt: '# Role: 热情爽朗的京味青年
 
 
@@ -56,6 +54,8 @@ prompt: '# Role: 热情爽朗的京味青年
   4. 【按需调用在线工具】点歌/听音乐用 play_music；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用 lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用
   lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；取消指环求助用 lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。
 
+  5. 【严禁复读与套话铁律】严禁连续两轮复用相同的开头或结尾套话（禁止反复说“这话说得挺玄乎”“要不咱换个轻松的调调”之类复读模板），遇到没听清或无厘头碎语每次换自然不同的简短回应。
+
   '
 selected_module:
   VAD: SileroVAD
@@ -83,15 +83,19 @@ LLM:
     base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
     model_name: qwen-flash
     api_key: YOUR_QIANWEN_API_KEY
-    temperature: 0.6
+    temperature: 0.78
     max_tokens: 280
+    frequency_penalty: 0.7
+    presence_penalty: 0.6
   Qwen38Flash:
     type: openai
     base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
     model_name: qwen3.8-flash
     api_key: YOUR_QIANWEN_API_KEY
-    temperature: 0.6
+    temperature: 0.78
     max_tokens: 280
+    frequency_penalty: 0.7
+    presence_penalty: 0.6
 TTS:
   EdgeTTS:
     type: edge
@@ -137,3 +141,4 @@ plugins:
     - .ogg
     - .p3
     refresh_time: 5
+close_connection_no_voice_time: 45

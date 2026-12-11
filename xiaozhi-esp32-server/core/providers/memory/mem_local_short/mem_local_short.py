@@ -2,6 +2,7 @@ from ..base import MemoryProviderBase, logger
 import time
 import json
 import os
+import re
 import yaml
 from config.config_loader import get_project_dir
 from config.manage_api_client import generate_and_save_chat_summary
@@ -77,19 +78,26 @@ short_term_memory_prompt = """
 
 
 def extract_json_data(json_code):
-    start = json_code.find("```json")
-    # 从start开始找到下一个```结束
-    end = json_code.find("```", start + 1)
-    # print("start:", start, "end:", end)
-    if start == -1 or end == -1:
-        try:
-            jsonData = json.loads(json_code)
-            return json_code
-        except Exception as e:
-            print("Error:", e)
+    if not json_code or not str(json_code).strip():
         return ""
-    jsonData = json_code[start + 7 : end]
-    return jsonData
+    raw = str(json_code).strip()
+    start = raw.find("```json")
+    end = raw.find("```", start + 1) if start != -1 else -1
+    if start != -1 and end != -1:
+        return raw[start + 7 : end].strip()
+    try:
+        json.loads(raw)
+        return raw
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", raw, re.DOTALL)
+    if m:
+        try:
+            json.loads(m.group(0))
+            return m.group(0)
+        except Exception:
+            pass
+    return ""
 
 
 TAG = __name__
@@ -182,6 +190,9 @@ class MemoryProvider(MemoryProviderBase):
                     temperature=0.2,
                 )
                 json_str = extract_json_data(result)
+                if not json_str:
+                    logger.bind(tag=TAG).warning("记忆总结未返回有效 JSON，跳过本轮覆写")
+                    return self.short_memory
                 json.loads(json_str)  # 检查json格式是否正确
                 self.short_memory = json_str
                 self.save_memory_to_file()

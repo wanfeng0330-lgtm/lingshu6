@@ -19,8 +19,8 @@ class VoiceprintProvider:
         self.original_url = config.get("url", "")
         self.speakers = config.get("speakers", [])
         self.speaker_map = self._parse_speakers()
-        # 声纹识别相似度阈值，默认0.4
-        self.similarity_threshold = float(config.get("similarity_threshold", 0.4))
+        # 声纹识别相似度阈值，默认0.36（适配客厅远场硅麦）
+        self.similarity_threshold = float(config.get("similarity_threshold", 0.36))
         
         # 解析API地址和密钥
         self.api_url = None

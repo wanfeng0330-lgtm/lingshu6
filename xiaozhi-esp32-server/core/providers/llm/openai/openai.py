@@ -50,6 +50,7 @@ class LLMProvider(LLMProviderBase):
             "temperature": lambda x: round(float(x), 1),
             "top_p": lambda x: round(float(x), 1),
             "frequency_penalty": lambda x: round(float(x), 1),
+            "presence_penalty": lambda x: round(float(x), 1),
         }
 
         for param, converter in param_defaults.items():
@@ -111,6 +112,7 @@ class LLMProvider(LLMProviderBase):
             "temperature": kwargs.get("temperature", self.temperature),
             "top_p": kwargs.get("top_p", self.top_p),
             "frequency_penalty": kwargs.get("frequency_penalty", self.frequency_penalty),
+            "presence_penalty": kwargs.get("presence_penalty", self.presence_penalty),
         }
 
         for key, value in optional_params.items():
@@ -157,6 +159,7 @@ class LLMProvider(LLMProviderBase):
             "temperature": kwargs.get("temperature", self.temperature),
             "top_p": kwargs.get("top_p", self.top_p),
             "frequency_penalty": kwargs.get("frequency_penalty", self.frequency_penalty),
+            "presence_penalty": kwargs.get("presence_penalty", self.presence_penalty),
         }
 
         for key, value in optional_params.items():

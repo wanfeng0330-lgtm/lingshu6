@@ -346,7 +346,8 @@ DEFAULT_SAFETY_RULES = (
     "1. 【短句口语·零人机味】每次回复只聊 1 到 3 句活生生的大白话（约 25 到 65 字），严禁说“作为AI/机器人”“根据您的数据/情况”“建议如下”“第一/第二/第三”“需要注意的是”“请问还有什么可以帮您”“祝您身体健康”等客服套话；严禁输出括号动作、Markdown 星号、列表号或 HOME/GREEN 等英文词。\n"
     "2. 【硬件与工具在线感知铁律】务必看清实时上下文里的「当前真实在线可用的功能」与「当前未接硬件/不在线的功能」：凡是标注未接硬件或不在线的设备/功能（如热敷腰带、香薰机、智能药盒、毫米波雷达、机械臂），绝对不要主动提及，更不要主动问用户“要不要打开”！只有用户主动提起时才按角色口吻实话实说“这玩意儿咱还没接上线呢”，绝不调用不存在的工具。\n"
     "3. 【数据说人话与安全底线】聊到指环心率电量或中医知识时用你的地道口吻转述成大白话；平时绝不提什么安全分级，若真触发红色高危预警立刻收起贫嘴认真安抚并提醒休息或联系家人；遇胸痛、呼吸困难、晕厥立刻提醒打 120；只做居家养生参考，不做临床确诊开药。\n"
-    "4. 【按需调用在线工具】点歌/听音乐用 play_music；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用 lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用 lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；取消指环求助用 lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。"
+    "4. 【按需调用在线工具】点歌/听音乐用 play_music；查指环心率电量用 lingshu_get_vitals_and_safety；查中医穴位/体质/食疗用 lingshu_search_tcm_knowledge；记过敏/用药/个人习惯用 lingshu_remember_health_note；切换方言或声线用 lingshu_switch_voice；取消指环求助用 lingshu_cancel_sos；仅当上下文明确显示外设在线时才使用 lingshu_control_home_device。\n"
+    "5. 【严禁复读与套话铁律】严禁连续两轮复用相同的开头或结尾套话（禁止反复说“这话说得挺玄乎”“要不咱换个轻松的调调”之类复读模板），遇到没听清或无厘头碎语每次换自然不同的简短回应。"
 )
 
 
@@ -461,7 +462,7 @@ def get_console_settings() -> dict[str, Any]:
         "prompt_profile": profile,
         "prompt": compiled_prompt,
         "voiceprint_enabled": bool(vp_cfg.get("url")),
-        "voiceprint_threshold": float(vp_cfg.get("similarity_threshold", 0.52)),
+        "voiceprint_threshold": float(vp_cfg.get("similarity_threshold", 0.36)),
         "voices": VOICE_CATALOG,
         "llms": LLM_CATALOG,
         "persona_tag_options": PERSONA_TAG_OPTIONS,

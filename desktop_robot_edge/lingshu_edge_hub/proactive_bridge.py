@@ -26,6 +26,52 @@ logger = logging.getLogger("lingshu.edge.proactive")
 
 _esp32_s3_ip: str = os.getenv("ESP32_S3_IP", "10.42.177.98").strip()
 ESP32_S3_WAKE_UDP_PORT = 9002
+ESP32_LAN_DISCOVERY_PORT = 9003
+
+
+class _LanDiscoveryProtocol(asyncio.DatagramProtocol):
+    """响应 ESP32-S3 / ESP32-C3 的局域网 UDP 9003 广播发现，彻底解决热点重开换 IP 失联问题。"""
+
+    def __init__(self, on_c3_ip=None) -> None:
+        self._transport: asyncio.DatagramTransport | None = None
+        self._on_c3_ip = on_c3_ip
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self._transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        msg = data.decode("utf-8", errors="ignore").strip()
+        if not msg.startswith("WHO_IS_LINGSHU_HUB"):
+            return
+        parts = msg.split("|")
+        role = parts[1].strip().lower() if len(parts) >= 2 else ""
+        src_ip = addr[0]
+        if role == "s3":
+            set_esp32_s3_ip(src_ip)
+        elif role == "c3" and self._on_c3_ip:
+            self._on_c3_ip(src_ip)
+        reply = f"LINGSHU_HUB|{settings.edge_port}|8003|8001".encode("utf-8")
+        if self._transport is not None:
+            self._transport.sendto(reply, addr)
+        logger.info("UDP 9003 局域网自动发现响应 [%s] %s:%d -> %s", role or "esp32", src_ip, addr[1], reply.decode())
+
+
+async def start_lan_discovery_server(on_c3_ip=None) -> asyncio.DatagramTransport | None:
+    try:
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("0.0.0.0", ESP32_LAN_DISCOVERY_PORT))
+        transport, _ = await loop.create_datagram_endpoint(
+            lambda: _LanDiscoveryProtocol(on_c3_ip=on_c3_ip),
+            sock=sock,
+        )
+        logger.info("UDP %d 局域网自动发现服务已就绪（热点切换免重烧）", ESP32_LAN_DISCOVERY_PORT)
+        return transport
+    except Exception as exc:
+        logger.warning("启动 UDP %d 自动发现服务失败（不影响主服务）: %s", ESP32_LAN_DISCOVERY_PORT, exc)
+        return None
 
 
 def set_esp32_s3_ip(ip: str) -> None:

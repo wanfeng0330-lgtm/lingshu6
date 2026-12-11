@@ -27,8 +27,10 @@
 #include <wifi_manager.h>
 #include <driver/spi_common.h>
 #include <lwip/sockets.h>
+#include <lwip/inet.h>
 #include <cstring>
 #include <cstdlib>
+#include <string>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #ifdef LINGSHU_LCD_DRIVER_ILI9341
@@ -51,6 +53,67 @@ private:
     int present_ticks_ = 0;
     int report_ticks_ = 0;
     int wake_udp_sock_ = -1;
+    std::string edge_radar_url_ = LINGSHU_EDGE_HUB_RADAR_URL;
+    std::string discovered_hub_ip_;
+    int radar_fail_streak_ = 0;
+    bool was_wifi_connected_ = false;
+
+    // 局域网 UDP 9003 自动发现：热点重开导致电脑 IP 变更时，自动更新雷达、OTA 与 WebSocket 地址，彻底免重烧！
+    bool DiscoverEdgeHubUdp() {
+        if (!WifiManager::GetInstance().IsConnected()) {
+            return false;
+        }
+        int s = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s < 0) return false;
+        int bcast = 1;
+        lwip_setsockopt(s, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+        struct timeval tv = {0, 600000};
+        lwip_setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        struct sockaddr_in dst = {};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(9003);
+        dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+        const char* query = "WHO_IS_LINGSHU_HUB|s3|" LINGSHU_DEVICE_ID;
+        lwip_sendto(s, query, strlen(query), 0, (struct sockaddr*)&dst, sizeof(dst));
+
+        char buf[96] = {};
+        struct sockaddr_in src = {};
+        socklen_t slen = sizeof(src);
+        int n = lwip_recvfrom(s, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&src, &slen);
+        lwip_close(s);
+        if (n <= 0) {
+            return false;
+        }
+        buf[n] = '\0';
+        if (strncmp(buf, "LINGSHU_HUB|", 12) != 0) {
+            return false;
+        }
+
+        int edge_port = 8002, ota_port = 8003, ws_port = 8001;
+        sscanf(buf + 12, "%d|%d|%d", &edge_port, &ota_port, &ws_port);
+        char ip_buf[32] = {};
+        inet_ntoa_r(src.sin_addr, ip_buf, sizeof(ip_buf));
+        std::string ip(ip_buf);
+        if (ip.empty()) return false;
+
+        edge_radar_url_ = "http://" + ip + ":" + std::to_string(edge_port) + "/api/radar/event";
+        if (ip != discovered_hub_ip_) {
+            discovered_hub_ip_ = ip;
+            std::string new_ota = "http://" + ip + ":" + std::to_string(ota_port) + "/xiaozhi/ota/";
+            std::string new_ws = "ws://" + ip + ":" + std::to_string(ws_port) + "/xiaozhi/v1/";
+            Settings wifi_cfg("wifi", true);
+            if (wifi_cfg.GetString("ota_url") != new_ota) {
+                wifi_cfg.SetString("ota_url", new_ota);
+            }
+            Settings ws_cfg("websocket", true);
+            if (ws_cfg.GetString("url") != new_ws) {
+                ws_cfg.SetString("url", new_ws);
+            }
+            ESP_LOGI(TAG, "Auto-discovered Lingshu Hub via UDP 9003: ip=%s -> OTA/WS/Radar updated", ip.c_str());
+        }
+        return true;
+    }
 
     // 非阻塞监听 UDP 9002 端口：当指环三击呼救/红警/归家迎宾触发且 ESP32-S3 处于待命休眠态时，
     // 由 :8002 中枢毫秒级唤醒亮屏、切表情、响提示音并主动打开 WebSocket 播报语音！
@@ -188,9 +251,9 @@ private:
         });
     }
 
-    void ReportRadarToEdgeHub(const RadarReading& r, int sedentary_min) {
+    bool ReportRadarToEdgeHub(const RadarReading& r, int sedentary_min) {
         if (!WifiManager::GetInstance().IsConnected()) {
-            return;
+            return false;
         }
         char payload[240];
         const char* state_str = r.target_state == 0 ? "NONE"
@@ -202,21 +265,23 @@ private:
                  LINGSHU_DEVICE_ID, r.presence ? "true" : "false", state_str, dist, sedentary_min);
 
         esp_http_client_config_t cfg = {};
-        cfg.url = LINGSHU_EDGE_HUB_RADAR_URL;
+        cfg.url = edge_radar_url_.c_str();
         cfg.method = HTTP_METHOD_POST;
         cfg.timeout_ms = 1200;
         esp_http_client_handle_t client = esp_http_client_init(&cfg);
-        if (!client) return;
+        if (!client) return false;
         esp_http_client_set_header(client, "Content-Type", "application/json");
         esp_http_client_set_post_field(client, payload, strlen(payload));
         esp_err_t err = esp_http_client_perform(client);
-        if (err == ESP_OK) {
+        bool ok = (err == ESP_OK);
+        if (ok) {
             int code = esp_http_client_get_status_code(client);
             ESP_LOGD(TAG, "Radar POST -> HTTP %d (%s, %u cm)", code, state_str, dist);
         } else {
-            ESP_LOGW(TAG, "Radar POST failed: %s", esp_err_to_name(err));
+            ESP_LOGW(TAG, "Radar POST (%s) failed: %s", edge_radar_url_.c_str(), esp_err_to_name(err));
         }
         esp_http_client_cleanup(client);
+        return ok;
     }
 
     static void RadarTaskEntry(void* arg) {
@@ -234,6 +299,14 @@ private:
 
         int sub_tick = 0;
         while (true) {
+            bool wifi_ok = WifiManager::GetInstance().IsConnected();
+            if (wifi_ok && !was_wifi_connected_) {
+                was_wifi_connected_ = true;
+                radar_fail_streak_ = 0;
+                DiscoverEdgeHubUdp();
+            } else if (!wifi_ok) {
+                was_wifi_connected_ = false;
+            }
             PollWakeUdp();
             sub_tick++;
             if (sub_tick < 3) {
@@ -303,7 +376,15 @@ private:
                 last_estop_zone = in_estop;
                 last_reported_dist = (int)r.detect_dist_cm;
                 int sedentary_min = (present_ticks_ * 500) / 60000;
-                ReportRadarToEdgeHub(r, sedentary_min);
+                if (ReportRadarToEdgeHub(r, sedentary_min)) {
+                    radar_fail_streak_ = 0;
+                } else {
+                    radar_fail_streak_++;
+                    if (radar_fail_streak_ >= 2) {
+                        radar_fail_streak_ = 0;
+                        DiscoverEdgeHubUdp();
+                    }
+                }
             }
 
             vTaskDelay(pdMS_TO_TICKS(160));

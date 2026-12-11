@@ -19,6 +19,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <HTTPClient.h>
 #include <NimBLEDevice.h>
 #include <time.h>
@@ -150,11 +151,52 @@ static bool dequeueGesture(GestureEvent& out) {
     return ok;
 }
 
-static String buildEdgeBaseUrl() {
+static String buildEdgeBaseUrlFromCompileMacro() {
     String url(EDGE_INGEST_URL);
     int idx = url.indexOf("/api/");
     if (idx > 0) return url.substring(0, idx);
     return "http://192.168.1.100:8002";
+}
+
+static String g_edge_base_url = "";
+
+static String buildEdgeBaseUrl() {
+    if (g_edge_base_url.length() > 0) return g_edge_base_url;
+    return buildEdgeBaseUrlFromCompileMacro();
+}
+
+static bool discoverEdgeHubUdp() {
+    if (WiFi.status() != WL_CONNECTED) return false;
+    WiFiUDP udp;
+    if (!udp.begin(0)) return false;
+    IPAddress bcast(255, 255, 255, 255);
+    udp.beginPacket(bcast, 9003);
+    udp.print("WHO_IS_LINGSHU_HUB|c3|qring-c3");
+    udp.endPacket();
+
+    uint32_t t0 = millis();
+    while (millis() - t0 < 800) {
+        int pkt_len = udp.parsePacket();
+        if (pkt_len > 0) {
+            char buf[96] = {};
+            int n = udp.read(buf, sizeof(buf) - 1);
+            buf[n > 0 ? n : 0] = '\0';
+            if (strncmp(buf, "LINGSHU_HUB|", 12) == 0) {
+                int edge_port = 8002;
+                sscanf(buf + 12, "%d", &edge_port);
+                String new_base = "http://" + udp.remoteIP().toString() + ":" + String(edge_port);
+                if (new_base != g_edge_base_url) {
+                    g_edge_base_url = new_base;
+                    Serial.printf("[UDP 9003] Auto-discovered Edge Hub -> %s\n", g_edge_base_url.c_str());
+                }
+                udp.stop();
+                return true;
+            }
+        }
+        delay(20);
+    }
+    udp.stop();
+    return false;
 }
 
 static uint8_t toBcd(int v) {
@@ -434,6 +476,7 @@ static void ensureWifiConnected() {
             configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org");
             g_ntp_started = true;
         }
+        discoverEdgeHubUdp();
     }
 }
 
@@ -451,12 +494,21 @@ static void postVitalsToEdgeHub(const String& presence, int rssi, int hr, int sp
     json += "}";
 
     HTTPClient http;
-    http.begin(EDGE_INGEST_URL);
+    String url = buildEdgeBaseUrl() + "/api/qring/ingest";
+    http.begin(url);
     http.setTimeout(3000);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(json);
-    Serial.printf("[EdgeHub] POST ingest -> HTTP %d | %s\n", code, json.c_str());
     http.end();
+    if (code <= 0 && discoverEdgeHubUdp()) {
+        url = buildEdgeBaseUrl() + "/api/qring/ingest";
+        http.begin(url);
+        http.setTimeout(3000);
+        http.addHeader("Content-Type", "application/json");
+        code = http.POST(json);
+        http.end();
+    }
+    Serial.printf("[EdgeHub] POST ingest -> HTTP %d | %s\n", code, json.c_str());
 }
 
 static void postGestureToEdgeHub(const GestureEvent& evt) {
@@ -469,8 +521,16 @@ static void postGestureToEdgeHub(const GestureEvent& evt) {
     http.setTimeout(3000);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(json);
-    Serial.printf("[EdgeHub] POST gesture -> HTTP %d | %s\n", code, json.c_str());
     http.end();
+    if (code <= 0 && discoverEdgeHubUdp()) {
+        url = buildEdgeBaseUrl() + "/api/qring/gesture";
+        http.begin(url);
+        http.setTimeout(3000);
+        http.addHeader("Content-Type", "application/json");
+        code = http.POST(json);
+        http.end();
+    }
+    Serial.printf("[EdgeHub] POST gesture -> HTTP %d | %s\n", code, json.c_str());
 }
 
 static void flushPendingGestures() {
