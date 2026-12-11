@@ -71,12 +71,27 @@ class ASRProviderBase(ABC):
                 conn.asr_audio = conn.asr_audio[-10:]
                 return
 
-            # 自动模式下通过VAD检测到语音停止时触发识别
+            # 自动模式下通过VAD检测到语音停止时触发识别（先过开源 SmartTurn v3.2 判停，防止句中停顿抢话）
             if conn.asr.interface_type != InterfaceType.STREAM and conn.client_voice_stop:
-                # 直接使用asr_audio中的PCM数据
                 pcm_bytes = b"".join(conn.asr_audio)
-                # 检查是否有足够的音频数据（每帧1920字节，15帧约28800字节）
                 if len(pcm_bytes) > 1920 * 15:
+                    stop_duration_ms = time.time() * 1000 - getattr(conn, "vad_last_voice_time", 0)
+                    now_m = time.monotonic()
+                    last_st_m = float(getattr(conn, "_last_smart_turn_ts", 0.0) or 0.0)
+                    if stop_duration_ms < 1500 and (now_m - last_st_m) >= 0.30:
+                        from core.utils.smart_turn_detector import get_smart_turn_detector
+
+                        detector = get_smart_turn_detector()
+                        if detector.ready:
+                            conn._last_smart_turn_ts = now_m
+                            prob, st_ms = await asyncio.to_thread(detector.predict, pcm_bytes)
+                            logger.bind(tag=TAG).info(
+                                f"[SmartTurn v3.2] prob={prob:.3f} ({st_ms}ms) silence={int(stop_duration_ms)}ms"
+                            )
+                            if prob < 0.50:
+                                conn.client_voice_stop = False
+                                return
+                    conn._last_smart_turn_ts = 0.0
                     await self.handle_voice_stop(conn, [pcm_bytes])
                 conn.reset_audio_states()
 

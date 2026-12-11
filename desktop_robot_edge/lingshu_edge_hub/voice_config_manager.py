@@ -548,6 +548,9 @@ def save_console_settings(
         if llm_module in ("QwenFlash", "Qwen38Flash"):
             cfg.setdefault("selected_module", {})["LLM"] = llm_module
             cfg.setdefault("Memory", {}).setdefault("mem_local_short", {})["llm"] = llm_module
+            intent_cfg = cfg.setdefault("Intent", {})
+            if isinstance(intent_cfg.get("intent_llm"), dict):
+                intent_cfg["intent_llm"]["llm"] = llm_module
         if compiled_prompt is not None:
             cfg["prompt"] = compiled_prompt
         if voiceprint_speakers is not None:
@@ -563,9 +566,12 @@ def save_console_settings(
             cfg.setdefault("ddsd", {})["mode"] = ddsd_mode
         elif "ddsd" not in cfg:
             cfg["ddsd"] = {"mode": prefs.get("ddsd_mode", "standard")}
-        fc_funcs = cfg.setdefault("Intent", {}).setdefault("function_call", {}).setdefault("functions", [])
-        if isinstance(fc_funcs, list) and "lingshu_set_ddsd_mode" not in fc_funcs:
-            fc_funcs.append("lingshu_set_ddsd_mode")
+        for sec_name in ("function_call", "intent_llm"):
+            sec = cfg.setdefault("Intent", {}).get(sec_name)
+            if isinstance(sec, dict):
+                fn_list = sec.setdefault("functions", [])
+                if isinstance(fn_list, list) and "lingshu_set_ddsd_mode" not in fn_list:
+                    fn_list.append("lingshu_set_ddsd_mode")
 
         target.write_text(
             yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False, width=120),

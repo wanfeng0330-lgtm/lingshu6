@@ -1,18 +1,16 @@
 import asyncio
-from typing import List, Dict, TYPE_CHECKING
+import json
+import re
+import time
+from typing import TYPE_CHECKING, Dict, List
 
 if TYPE_CHECKING:
     from core.connection import ConnectionHandler
-from ..base import IntentProviderBase
-from plugins_func.functions.play_music import initialize_music_handler
 from config.logger import setup_logging
+from core.utils.ddsd_gate import get_cached_radar_hint, get_ddsd_mode
 from core.utils.util import get_system_error_response
-import re
-import json
-import hashlib
-import time
-
-
+from plugins_func.functions.play_music import initialize_music_handler
+from ..base import IntentProviderBase
 
 TAG = __name__
 logger = setup_logging()
@@ -23,25 +21,12 @@ class IntentProvider(IntentProviderBase):
         super().__init__(config)
         self.llm = None
         self.promot = ""
-        # 导入全局缓存管理器
-        from core.utils.cache.manager import cache_manager, CacheType
+        self.history_count = 4
 
-        self.cache_manager = cache_manager
-        self.CacheType = CacheType
-        self.history_count = 4  # 默认使用最近4条对话记录
-
-    def get_intent_system_prompt(self, functions_list: str) -> str:
-        """
-        根据配置的意图选项和可用函数动态生成系统提示词
-        Args:
-            functions: 可用的函数列表，JSON格式字符串
-        Returns:
-            格式化后的系统提示词
-        """
-
-        # 构建函数说明部分
-        functions_desc = "可用的函数列表：\n"
-        for func in functions_list:
+    def get_intent_system_prompt(self, functions_list) -> str:
+        """动态构建纯语义 JSON 意图路由提示词（不含闲聊人设，避免嘴炮漏调工具）。"""
+        functions_desc = "可用的工具函数列表：\n"
+        for func in functions_list or []:
             func_info = func.get("function", {})
             name = func_info.get("name", "")
             desc = func_info.get("description", "")
@@ -50,94 +35,110 @@ class IntentProvider(IntentProviderBase):
             functions_desc += f"\n函数名: {name}\n"
             functions_desc += f"描述: {desc}\n"
 
-            if params:
+            if params and params.get("properties"):
                 functions_desc += "参数:\n"
                 for param_name, param_info in params.get("properties", {}).items():
                     param_desc = param_info.get("description", "")
                     param_type = param_info.get("type", "")
-                    functions_desc += f"- {param_name} ({param_type}): {param_desc}\n"
-
+                    enum_vals = param_info.get("enum")
+                    enum_hint = f" [可选值: {', '.join(map(str, enum_vals))}]" if enum_vals else ""
+                    functions_desc += f"- {param_name} ({param_type}){enum_hint}: {param_desc}\n"
             functions_desc += "---\n"
 
         prompt = (
-            "【严格格式要求】你必须只能返回JSON格式，绝对不能返回任何自然语言！\n\n"
-            "你是一个意图识别助手。请分析用户的最后一句话，判断用户意图并调用相应的函数。\n\n"
-            "【重要规则】以下类型的查询请直接返回result_for_context，无需调用函数：\n"
-            "- 询问当前时间（如：现在几点、当前时间、查询时间等）\n"
-            "- 询问今天日期（如：今天几号、今天星期几、今天是什么日期等）\n"
-            "- 询问今天农历（如：今天农历几号、今天什么节气等）\n"
-            "- 询问所在城市（如：我现在在哪里、你知道我在哪个城市吗等）"
-            "系统会根据上下文信息直接构建回答。\n\n"
-            "- 如果用户使用疑问词（如'怎么'、'为什么'、'如何'）询问退出相关的问题（例如'怎么退出了？'），注意这不是让你退出，请返回 {'function_call': {'name': 'continue_chat'}\n"
-            "- 仅当用户明确使用'退出系统'、'结束对话'、'我不想和你说话了'等指令时，才触发 handle_exit_intent\n\n"
+            "【严格输出要求】你只能输出一个合法的 JSON 对象，绝对禁止输出任何自然语言、Markdown 围栏或解释文字！\n\n"
+            "你是桌面智能助手“小灵”的统一语义意图路由与指向性语音分类器 (NLU + DDSD)。"
+            "请结合对话上文、说话人声纹、客厅毫米波雷达与音量信息，判断用户最后一句的真实意图并输出唯一 JSON。\n\n"
             f"{functions_desc}\n"
-            "处理步骤:\n"
-            "1. 分析用户输入，确定用户意图\n"
-            "2. 检查是否为上述基础信息查询（时间、日期等），如是则返回result_for_context\n"
-            "3. 从可用函数列表中选择最匹配的函数\n"
-            "4. 如果找到匹配的函数，生成对应的function_call 格式\n"
-            '5. 如果没有找到匹配的函数，返回{"function_call": {"name": "continue_chat"}}\n\n'
-            "返回格式要求：\n"
-            "1. 必须返回纯JSON格式，不要包含任何其他文字\n"
-            "2. 必须包含function_call字段\n"
-            "3. function_call必须包含name字段\n"
-            "4. 如果函数需要参数，必须包含arguments字段\n\n"
-            "示例：\n"
-            "```\n"
-            "用户: 现在几点了？\n"
-            '返回: {"function_call": {"name": "result_for_context"}}\n'
-            "```\n"
-            "```\n"
-            "用户: 当前电池电量是多少？\n"
-            '返回: {"function_call": {"name": "get_battery_level", "arguments": {"response_success": "当前电池电量为{value}%", "response_failure": "无法获取Battery的当前电量百分比"}}}\n'
-            "```\n"
-            "```\n"
-            "用户: 当前屏幕亮度是多少？\n"
-            '返回: {"function_call": {"name": "self_screen_get_brightness"}}\n'
-            "```\n"
-            "```\n"
-            "用户: 设置屏幕亮度为50%\n"
-            '返回: {"function_call": {"name": "self_screen_set_brightness", "arguments": {"brightness": 50}}}\n'
-            "```\n"
-            "```\n"
-            "用户: 我想结束对话\n"
-            '返回: {"function_call": {"name": "handle_exit_intent", "arguments": {"say_goodbye": "goodbye"}}}\n'
-            "```\n"
-            "```\n"
-            "用户: 你好啊\n"
-            '返回: {"function_call": {"name": "continue_chat"}}\n'
-            "```\n\n"
-            "注意：\n"
-            "1. 只返回JSON格式，不要包含任何其他文字\n"
-            '2. 优先检查用户查询是否为基础信息（时间、日期等），如是则返回{"function_call": {"name": "result_for_context"}}，不需要arguments参数\n'
-            '3. 如果没有找到匹配的函数，返回{"function_call": {"name": "continue_chat"}}\n'
-            "4. 确保返回的JSON格式正确，包含所有必要的字段\n"
-            "5. result_for_context不需要任何参数，系统会自动从上下文获取信息\n"
-            "特殊说明：\n"
-            "- 当用户单次输入包含多个指令时（如'打开灯并且调高音量'）\n"
-            "- 请返回多个function_call组成的JSON数组\n"
-            "- 示例：{'function_calls': [{name:'light_on'}, {name:'volume_up'}]}\n\n"
-            "【最终警告】绝对禁止输出任何自然语言、表情符号或解释文字！只能输出有效JSON格式！违反此规则将导致系统错误！"
+            "【特殊内置路由动作（与工具格式相同，均用 function_call 返回）】\n"
+            "1. continue_chat：用户确实在跟小灵常规聊天、提问、求助或倾诉，且无需调用上方工具。\n"
+            "   返回：{\"function_call\": {\"name\": \"continue_chat\"}}\n"
+            "2. result_for_context：仅当询问纯当前时间/今天日期/星期几/农历/我在哪个城市时使用。\n"
+            "   返回：{\"function_call\": {\"name\": \"result_for_context\"}}\n"
+            "3. ignore_side_talk：用户没有在跟小灵说话（对旁边家人朋友讲话、自言自语、电视/短视频/广告台词、"
+            "无承接助手提问的孤立口头禅应答如“嗯/对对对”、或背景声误识别成语义不通的碎语乱句）。\n"
+            "   返回：{\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
+            "4. sleep_standby：用户正在接打电话（如“喂哪位”“我在忙待会儿回你”）、或要离开/不需要被打扰。\n"
+            "   返回：{\"function_call\": {\"name\": \"sleep_standby\", \"arguments\": {\"reason\": \"简短原因\"}}}\n\n"
+            "【语义路由铁律（按语义理解，不依赖死板关键词）】\n"
+            "1. 音乐点播/续播/换歌：无论用户怎么自然表达（如想听歌、继续放、接着来、再来一首、不想听这首、换个轻快风格、点某歌手或某歌），"
+            "必须调用 play_music！若未明确指出 `<musicNames>` 中的歌名或歌手，参数 song_name 必须填 \"random\"。\n"
+            "2. 智能防插嘴/旁白拒识调节：无论怎么表达开启、关闭、调严格（人多/电视吵时别插嘴）、调标准或询问当前是否开启，必须调用 lingshu_set_ddsd_mode（mode 取 off/standard/strict/query）。\n"
+            "3. 结束/静默退出：明确让助手别说话/闭嘴/安静/退下时，调用 handle_exit_intent 且 say_goodbye 设为空字符串 \"\"；"
+            "若用户说“什么是退出”“怎么关机”等疑问句则属于聊天（continue_chat）。\n"
+            "4. 查时间/健康/记忆/中医知识/切换声线方言等意图明确时，必须优先匹配对应工具而非 continue_chat。\n"
+            "5. 多模态防插嘴策略请严格遵循每次请求附带的 [DDSD_POLICY] 要求。\n"
         )
         return prompt
 
-    async def replyResult(self, text: str, original_text: str):
-        """使用 asyncio.to_thread 避免阻塞事件循环"""
+    async def replyResult(self, text: str, original_text: str, conn: "ConnectionHandler | None" = None):
+        """基于工具结果生成回复；若挂载了连接上下文则保持用户定制的人设说话风格。"""
         try:
-            user_prompt = (
-                "请根据以上内容，像人类一样说话的口吻回复用户，要求简洁，请直接返回结果。用户现在说："
-                + original_text
-            )
-            # 使用 to_thread 将同步阻塞调用放到线程池中执行，不阻塞事件循环
+            persona = ""
+            if conn is not None and isinstance(getattr(conn, "config", None), dict):
+                persona = (conn.config.get("prompt") or "").strip()
+
+            if persona:
+                sys_prompt = (
+                    f"{persona}\n\n"
+                    f"【刚执行的本地工具结果】\n{text}\n\n"
+                    "请严格按照你上面的人设性格、说话语气和简短口语规范（1到3句大白话，无括号动作/星号/英文词），自然转述上述结果回应用户。"
+                )
+            else:
+                sys_prompt = text
+
+            user_prompt = f"用户刚才说：{original_text}\n请直接自然回复："
             llm_result = await asyncio.to_thread(
                 self.llm.response_no_stream,
-                system_prompt=text,
+                system_prompt=sys_prompt,
                 user_prompt=user_prompt,
             )
             return llm_result
         except Exception as e:
             logger.bind(tag=TAG).error(f"Error in generating reply result: {e}")
             return get_system_error_response(self.config)
+
+    @staticmethod
+    def _build_multimodal_ddsd_hint(
+        ddsd_mode: str,
+        speaker_name: str,
+        rms: int,
+        radar: dict,
+    ) -> str:
+        spk = (speaker_name or "").strip() or "未知说话人"
+        spk_desc = f"{spk}(未注册声纹/可能是电视或旁人)" if spk == "未知说话人" else f"{spk}(已注册主人)"
+
+        if radar.get("online"):
+            radar_desc = f"有人 距离{radar.get('distance_cm', '--')}厘米" if radar.get("presence") else "无人(不在机身旁)"
+        else:
+            radar_desc = "未接入"
+
+        if rms <= 0:
+            rms_desc = "未知"
+        elif rms < 280:
+            rms_desc = f"偏弱远场({rms})"
+        elif rms < 850:
+            rms_desc = f"中等({rms})"
+        else:
+            rms_desc = f"近场清晰({rms})"
+
+        if ddsd_mode == "off":
+            policy = "当前旁白拒识已关闭(off)：禁止返回 ignore_side_talk 或 sleep_standby，所有语音均在工具或 continue_chat 中响应。"
+        elif ddsd_mode == "strict":
+            policy = (
+                "当前为严格防插嘴模式(strict)：仅当语义明确是在对小灵提问、求助、指令或清晰承接上文时才放行；"
+                "凡是未知说话人、音量偏弱、旁人闲聊、自言自语、孤立语气词（嗯/哦/对对对）或电视/广告/乱码碎语，一律判 ignore_side_talk！"
+            )
+        else:
+            policy = (
+                "当前为标准防插嘴模式(standard)：对小灵聊天/提问/指代/指令/顺着上文接话放行；"
+                "明确对旁边家人讲话、自言自语、电视广告台词、语义不通的背景噪声乱码、或未承接提问的孤立“嗯/哦/对对对”，判 ignore_side_talk；"
+                "明显接打电话或离开现场，判 sleep_standby。"
+            )
+        return (
+            f"[DDSD_POLICY]\n{policy}\n"
+            f"[多模态感知] 说话人:{spk_desc} | 客厅雷达:{radar_desc} | 音量:{rms_desc}"
+        )
 
     async def detect_intent(
         self, conn: "ConnectionHandler", dialogue_history: List[Dict], text: str
@@ -147,150 +148,72 @@ class IntentProvider(IntentProviderBase):
         if conn.func_handler is None:
             return '{"function_call": {"name": "continue_chat"}}'
 
-        # 记录整体开始时间
         total_start_time = time.time()
-
-        # 打印使用的模型信息
         model_info = getattr(self.llm, "model_name", str(self.llm.__class__.__name__))
-        logger.bind(tag=TAG).debug(f"使用意图识别模型: {model_info}")
 
-        # 计算缓存键
-        cache_key = hashlib.md5((conn.device_id + text).encode()).hexdigest()
-
-        # 检查缓存
-        cached_intent = self.cache_manager.get(self.CacheType.INTENT, cache_key)
-        if cached_intent is not None:
-            cache_time = time.time() - total_start_time
-            logger.bind(tag=TAG).debug(
-                f"使用缓存的意图: {cache_key} -> {cached_intent}, 耗时: {cache_time:.4f}秒"
-            )
-            return cached_intent
-
-        if self.promot == "":
+        if not self.promot:
             functions = conn.func_handler.get_functions()
             if hasattr(conn, "mcp_client"):
                 mcp_tools = conn.mcp_client.get_available_tools()
-                if mcp_tools is not None and len(mcp_tools) > 0:
-                    if functions is None:
-                        functions = []
+                if mcp_tools:
+                    functions = list(functions or [])
                     functions.extend(mcp_tools)
-
             self.promot = self.get_intent_system_prompt(functions)
 
         music_config = initialize_music_handler(conn)
         music_file_names = music_config["music_file_names"]
-        prompt_music = f"{self.promot}\n<musicNames>{music_file_names}\n</musicNames>"
+        ddsd_mode = get_ddsd_mode(conn)
+        radar = await get_cached_radar_hint()
+        speaker_name = getattr(conn, "current_speaker", None) or "未知说话人"
+        rms = int(getattr(conn, "_last_utterance_rms", 0) or 0)
+        ddsd_block = self._build_multimodal_ddsd_hint(ddsd_mode, speaker_name, rms, radar)
 
-        home_assistant_cfg = conn.config["plugins"].get("home_assistant")
-        if home_assistant_cfg:
-            devices = home_assistant_cfg.get("devices", [])
-        else:
-            devices = []
-        if len(devices) > 0:
-            hass_prompt = "\n下面是我家智能设备列表（位置，设备名，entity_id），可以通过homeassistant控制\n"
-            for device in devices:
-                hass_prompt += device + "\n"
-            prompt_music += hass_prompt
+        prompt_full = f"{self.promot}\n<musicNames>{music_file_names}\n</musicNames>\n\n{ddsd_block}"
 
-        logger.bind(tag=TAG).debug(f"User prompt: {prompt_music}")
+        # 最近 4 轮对话历史（跳过 temporary few-shot 和 system）
+        hist_lines: list[str] = []
+        for msg in (dialogue_history or [])[-8:]:
+            role = getattr(msg, "role", "")
+            if role not in ("user", "assistant") or getattr(msg, "is_temporary", False):
+                continue
+            content = (getattr(msg, "content", None) or "").strip()
+            if content:
+                hist_lines.append(f"{role}: {content[:90]}")
+        hist_str = "\n".join(hist_lines[-self.history_count :]) or "（新会话首句）"
+        user_prompt = f"[最近对话]\n{hist_str}\n[用户当前这句] {text}\n请只输出一行 JSON："
 
-        # 构建用户对话历史的提示
-        msgStr = ""
-
-        # 获取最近的对话历史
-        start_idx = max(0, len(dialogue_history) - self.history_count)
-        for i in range(start_idx, len(dialogue_history)):
-            msgStr += f"{dialogue_history[i].role}: {dialogue_history[i].content}\n"
-
-        msgStr += f"User: {text}\n"
-        user_prompt = f"current dialogue:\n{msgStr}"
-
-        # 记录预处理完成时间
-        preprocess_time = time.time() - total_start_time
-        logger.bind(tag=TAG).debug(f"意图识别预处理耗时: {preprocess_time:.4f}秒")
-
-        # 使用LLM进行意图识别
         llm_start_time = time.time()
-        logger.bind(tag=TAG).debug(f"开始LLM意图识别调用, 模型: {model_info}")
-
         try:
-            # 使用 to_thread 将同步阻塞调用放到线程池中，避免阻塞事件循环
             intent = await asyncio.to_thread(
                 self.llm.response_no_stream,
-                system_prompt=prompt_music,
+                system_prompt=prompt_full,
                 user_prompt=user_prompt,
+                temperature=0.0,
+                max_tokens=160,
             )
         except Exception as e:
             logger.bind(tag=TAG).error(f"Error in intent detection LLM call: {e}")
             return '{"function_call": {"name": "continue_chat"}}'
 
-        # 记录LLM调用完成时间
-        llm_time = time.time() - llm_start_time
-        logger.bind(tag=TAG).debug(
-            f"外挂的大模型意图识别完成, 模型: {model_info}, 调用耗时: {llm_time:.4f}秒"
-        )
-
-        # 记录后处理开始时间
-        postprocess_start_time = time.time()
-
-        # 清理和解析响应
-        intent = intent.strip()
-        # 尝试提取JSON部分
-        match = re.search(r"\{.*\}", intent, re.DOTALL)
+        llm_ms = int((time.time() - llm_start_time) * 1000)
+        raw_intent = (intent or "").strip()
+        match = re.search(r"\{.*\}", raw_intent, re.DOTALL)
         if match:
-            intent = match.group(0)
+            raw_intent = match.group(0)
 
-        # 记录总处理时间
-        total_time = time.time() - total_start_time
-        logger.bind(tag=TAG).debug(
-            f"【意图识别性能】模型: {model_info}, 总耗时: {total_time:.4f}秒, LLM调用: {llm_time:.4f}秒, 查询: '{text[:20]}...'"
-        )
-
-        # 尝试解析为JSON
         try:
-            intent_data = json.loads(intent)
-            # 如果包含function_call，则格式化为适合处理的格式
+            intent_data = json.loads(raw_intent)
             if "function_call" in intent_data:
-                function_data = intent_data["function_call"]
-                function_name = function_data.get("name")
-                function_args = function_data.get("arguments", {})
-
-                # 记录识别到的function call
+                fn = intent_data["function_call"].get("name")
+                args = intent_data["function_call"].get("arguments", {})
+                if ddsd_mode == "off" and fn in ("ignore_side_talk", "sleep_standby"):
+                    return '{"function_call": {"name": "continue_chat"}}'
                 logger.bind(tag=TAG).info(
-                    f"llm 识别到意图: {function_name}, 参数: {function_args}"
+                    f"[intent_llm {llm_ms}ms] -> {fn} args={args} | text={text!r}"
                 )
-
-                # 处理不同类型的意图
-                if function_name == "result_for_context":
-                    # 处理基础信息查询，直接从context构建结果
-                    logger.bind(tag=TAG).info(
-                        "检测到result_for_context意图，将使用上下文信息直接回答"
-                    )
-
-                elif function_name == "continue_chat":
-                    # 处理普通对话
-                    # 保留非工具相关的消息
-                    clean_history = [
-                        msg
-                        for msg in conn.dialogue.dialogue
-                        if msg.role not in ["tool", "function"]
-                    ]
-                    conn.dialogue.dialogue = clean_history
-
-                else:
-                    # 处理函数调用
-                    logger.bind(tag=TAG).info(f"检测到函数调用意图: {function_name}")
-
-            # 统一缓存处理和返回
-            self.cache_manager.set(self.CacheType.INTENT, cache_key, intent)
-            postprocess_time = time.time() - postprocess_start_time
-            logger.bind(tag=TAG).debug(f"意图后处理耗时: {postprocess_time:.4f}秒")
-            return intent
+            return raw_intent
         except json.JSONDecodeError:
-            # 后处理时间
-            postprocess_time = time.time() - postprocess_start_time
-            logger.bind(tag=TAG).error(
-                f"无法解析意图JSON: {intent}, 后处理耗时: {postprocess_time:.4f}秒"
+            logger.bind(tag=TAG).warning(
+                f"[intent_llm {llm_ms}ms] 无法解析意图 JSON，回退 continue_chat: {raw_intent!r}"
             )
-            # 如果解析失败，默认返回继续聊天意图
             return '{"function_call": {"name": "continue_chat"}}'

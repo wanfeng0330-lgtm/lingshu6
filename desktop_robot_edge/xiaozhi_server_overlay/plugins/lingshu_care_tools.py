@@ -164,14 +164,14 @@ SET_DDSD_MODE_DESC = {
     "type": "function",
     "function": {
         "name": "lingshu_set_ddsd_mode",
-        "description": "当用户要求开启、关闭或调节“智能防插嘴 / 旁白拒识”模式时调用（让小灵在连续对话时自动忽略电视声音或旁边人的聊天，不乱插话）。",
+        "description": "当用户要求开启、关闭、调严格/标准或查询“智能防插嘴 / 旁白拒识”模式时调用（让小灵在连续对话时自动忽略电视声音或旁边人的聊天，不乱插话）。",
         "parameters": {
             "type": "object",
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["off", "standard", "strict"],
-                    "description": "目标模式：off(关闭)、standard(标准，推荐日常使用)、strict(严格，看电视或人多聚会时防误触)",
+                    "enum": ["off", "standard", "strict", "query"],
+                    "description": "目标动作：off(关闭)、standard(标准，推荐日常使用)、strict(严格，看电视或人多聚会时防误触)、query(查询当前开启状态)",
                 }
             },
             "required": ["mode"],
@@ -329,6 +329,16 @@ async def lingshu_switch_voice(conn=None, voice_name: str = "晓东"):
 @register_function("lingshu_set_ddsd_mode", SET_DDSD_MODE_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_set_ddsd_mode(conn=None, mode: str = "standard"):
     m = (mode or "standard").strip().lower()
+    cn_map = {"off": "关闭", "standard": "标准", "strict": "严格"}
+    if m == "query":
+        cur = "standard"
+        if conn is not None and isinstance(getattr(conn, "config", None), dict):
+            cur = str((conn.config.get("ddsd") or {}).get("mode", "standard")).lower()
+        return ActionResponse(
+            Action.REQLLM,
+            f"当前智能防插嘴（旁白拒识）处于「{cn_map.get(cur, cur)}」模式。请用你的地道口语简短告诉用户，并顺便提醒可以随时语音切换标准、严格或关闭。",
+            None,
+        )
     if m not in ("off", "standard", "strict"):
         m = "standard"
     if conn is not None and isinstance(getattr(conn, "config", None), dict):
@@ -350,7 +360,7 @@ async def lingshu_set_ddsd_mode(conn=None, mode: str = "standard"):
                 json={"ddsd_mode": m, "skip_push": True},
             )
             resp.raise_for_status()
-        cn = {"off": "关闭", "standard": "标准", "strict": "严格"}[m]
+        cn = cn_map[m]
         return ActionResponse(
             Action.REQLLM,
             f"智能防插嘴（旁白拒识）已实时切换为「{cn}」模式。请用你的地道口语简短回应用户确认。",

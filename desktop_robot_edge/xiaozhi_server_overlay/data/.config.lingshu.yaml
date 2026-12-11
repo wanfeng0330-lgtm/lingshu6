@@ -27,7 +27,7 @@ selected_module:
   LLM: QwenFlash
   TTS: EdgeTTS
   Memory: mem_local_short
-  Intent: function_call
+  Intent: intent_llm
 VAD:
   SileroVAD:
     type: silero
@@ -71,6 +71,21 @@ Memory:
     type: mem_local_short
     llm: QwenFlash
 Intent:
+  intent_llm:
+    type: intent_llm
+    llm: QwenFlash
+    functions:
+    - lingshu_get_vitals_and_safety
+    - lingshu_control_home_device
+    - lingshu_trigger_emergency_stop
+    - lingshu_cancel_sos
+    - lingshu_search_tcm_knowledge
+    - lingshu_remember_health_note
+    - lingshu_switch_voice
+    - lingshu_set_ddsd_mode
+    - get_weather
+    - handle_exit_intent
+    - play_music
   function_call:
     type: function_call
     functions:

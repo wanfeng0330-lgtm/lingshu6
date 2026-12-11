@@ -99,63 +99,14 @@ async def startToChat(conn: "ConnectionHandler", text):
         # 如果解析失败，继续使用原始文本
         pass
 
-    pending_wav = getattr(conn, "_pending_utterance_wav", None)
-    conn._pending_utterance_wav = None
-    rms_val = int(getattr(conn, "_last_utterance_rms", 0) or 0)
-
     if _is_asr_noise_garbage(plain_check):
+        conn._pending_utterance_wav = None
         conn.logger.bind(tag=TAG).info(f"过滤 ASR 背景杂音/乱码，跳过本轮回复: {plain_check!r}")
         return
 
-    # 3 层多模态指向性语音检测 (DDSD · 旁白/电视/无关人声静默拒识)
-    from core.utils.ddsd_gate import evaluate_device_directed, get_ddsd_mode
-
-    ddsd_res = await evaluate_device_directed(conn, plain_check, speaker_name, rms_val)
-    if ddsd_res.decision in ("IGNORE", "SLEEP"):
-        ddsd_mode = get_ddsd_mode(conn)
-        conn.logger.bind(tag=TAG).info(
-            f"[DDSD-{ddsd_res.decision}] layer={ddsd_res.layer} ({ddsd_res.latency_ms}ms) "
-            f"rms={rms_val} spk={speaker_name or '未知说话人'} reason={ddsd_res.reason} | text={plain_check!r}"
-        )
-        try:
-            from core.lingshu_proactive import report_ddsd_event_async
-
-            asyncio.create_task(
-                report_ddsd_event_async(
-                    text=plain_check,
-                    decision=ddsd_res.decision,
-                    reason=ddsd_res.reason,
-                    layer=ddsd_res.layer,
-                    mode=ddsd_mode,
-                    speaker_name=speaker_name or "",
-                    rms=rms_val,
-                    latency_ms=ddsd_res.latency_ms,
-                )
-            )
-        except Exception:
-            pass
-        if ddsd_res.decision == "SLEEP":
-            conn.close_after_chat = True
-            await conn.close()
-        return
-
-    # 确认是对小灵说话后再异步落盘原声 & 上报对话/记忆抽取（避免旁白污染记录）
-    if plain_check:
-        try:
-            from core.lingshu_proactive import report_utterance_async
-
-            conn._last_asr_reported_text = plain_check
-            asyncio.create_task(
-                report_utterance_async(
-                    conn.device_id,
-                    conn.session_id,
-                    plain_check,
-                    speaker_name or "",
-                    pending_wav,
-                )
-            )
-        except Exception:
-            pass
+    # 暂存本句干净文本与声纹，交由 intentHandler (intent_llm 统一语义路由+DDSD) 放行后再异步上报 :8002
+    conn._pending_report_text = plain_check
+    conn._pending_report_speaker = speaker_name or ""
 
     # 保存说话人信息到连接对象
     if speaker_name:
