@@ -158,6 +158,9 @@
     <button class="nav-item" onclick="switchTab('qring', this)">
       <span>💍 QRing 全天健康</span><span class="nav-badge" id="nav-qring-cnt">每半小时</span>
     </button>
+    <button class="nav-item" onclick="switchTab('proactive', this)">
+      <span>🤖 主动关怀与用药提醒</span><span class="nav-badge" id="nav-proactive-cnt">0 项</span>
+    </button>
     <button class="nav-item" onclick="switchTab('voices', this)">
       <span>🎭 角色人设与多种声线</span><span class="nav-badge">热更新</span>
     </button>
@@ -584,6 +587,86 @@
         </div>
       </div>
     </section>
+
+    <!-- ==================== TAB: PROACTIVE CARE ENGINE ==================== -->
+    <section class="section" id="tab-proactive">
+      <div class="card">
+        <div class="card-title">
+          <span>🤖 AI 主动健康与生活关怀调度引擎（对标 GPT Dots）</span>
+          <span id="pe-adherence-badge" class="pill" style="background:#ecfdf5;color:#047857;">💊 今日用药依从率 100%</span>
+        </div>
+        <div class="row" style="margin-bottom:14px;">
+          <button class="btn btn-primary btn-sm" onclick="triggerProactive('morning_briefing')">☀️ 立即演练：晨间雷达播报</button>
+          <button class="btn btn-teal btn-sm" onclick="triggerProactive('sedentary_companion')">🪑 立即演练：久坐主动发起聊天</button>
+          <button class="btn btn-outline btn-sm" onclick="triggerProactive('ai_autonomous_scan')">🧠 立即演练：AI 自主重要事项巡检</button>
+          <button class="btn btn-outline btn-sm" onclick="triggerProactive('check_reminders')">⏰ 检查到点提醒</button>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label><input type="checkbox" id="pe-enabled" style="width:auto;margin-right:6px;">开启主动关怀总调度</label>
+            <label style="margin-top:8px;"><input type="checkbox" id="pe-morning" style="width:auto;margin-right:6px;">晨间雷达靠近自动播报（天气+新闻+睡眠）</label>
+            <label style="margin-top:8px;"><input type="checkbox" id="pe-sedentary" style="width:auto;margin-right:6px;">久坐自动破冰聊天（结合记忆与热点新闻）</label>
+            <label style="margin-top:8px;"><input type="checkbox" id="pe-aiscan" style="width:auto;margin-right:6px;">AI 自主重要事项周期巡检（天气突变/电量/记忆）</label>
+          </div>
+          <div class="field">
+            <label>晨间播报窗口 / 勿扰时段 / 城市</label>
+            <div class="row" style="margin-bottom:8px;">
+              <input id="pe-mstart" style="width:92px;" placeholder="06:30"> <span>~</span>
+              <input id="pe-mend" style="width:92px;" placeholder="10:30">
+              <input id="pe-city" style="width:92px;" placeholder="北京">
+            </div>
+            <div class="row">
+              <span style="font-size:12px;color:var(--muted);">勿扰:</span>
+              <input id="pe-qstart" style="width:86px;" placeholder="22:30"> <span>~</span>
+              <input id="pe-qend" style="width:86px;" placeholder="06:30">
+              <span style="font-size:12px;color:var(--muted);">久坐(分):</span>
+              <input id="pe-sedmin" type="number" min="5" max="240" style="width:74px;" value="45">
+            </div>
+            <div style="margin-top:10px;">
+              <button class="btn btn-primary btn-sm" onclick="saveProactivePrefs()">💾 保存调度策略</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>💊 定时吃药与重要事项计划（支持语音增删打卡）</span>
+            <span style="font-size:12px;color:var(--muted);">房内无人自动延后，人回桌前补播</span>
+          </div>
+          <div class="row" style="margin-bottom:10px;">
+            <input id="rem-title" style="flex:1;min-width:140px;" placeholder="事项，如：吃降压药 / 测血压 / 关火 / 医院复查">
+            <input id="rem-time" style="width:88px;" value="08:00" placeholder="HH:MM">
+            <select id="rem-cat" style="width:120px;">
+              <option value="medication">💊 用药提醒</option>
+              <option value="health_check">🩺 健康测量</option>
+              <option value="appointment">📅 复诊预约</option>
+              <option value="life">📌 重要事项</option>
+            </select>
+            <select id="rem-rep" style="width:96px;">
+              <option value="daily">每天</option>
+              <option value="once">单次</option>
+              <option value="workdays">工作日</option>
+              <option value="weekends">周末</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:12px;">
+            <input id="rem-note" style="flex:1;" placeholder="备注/剂量（可选，如：饭后一片氨氯地平 / 带医保卡）">
+            <button class="btn btn-primary btn-sm" onclick="addCareReminder()">➕ 添加提醒</button>
+          </div>
+          <div id="pe-rem-list" style="max-height:360px;overflow-y:auto;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>📜 AI 主动开口与自主巡检日志（SSE 实时推送）</span>
+            <button class="btn btn-outline btn-sm" onclick="loadProactiveState()">刷新</button>
+          </div>
+          <div id="pe-log-list" style="max-height:430px;overflow-y:auto;"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div class="toast" id="toast"></div>
@@ -620,6 +703,7 @@ function switchTab(id, btn) {
   const titles = {
     overview: '设备、体征与实时对话',
     qring: 'QRing 全天健康档案（每半小时 · 仿 QRing App）',
+    proactive: 'AI 主动健康与生活关怀调度引擎（对标 GPT Dots）',
     voices: '角色人设与多种声线（零重启热更新）',
     voiceprint: '离线声纹识别（支持历史语音一键录入）',
     memory: '长期健康记忆档案（对话自动抽取 · SSE 实时推送）',
@@ -627,6 +711,7 @@ function switchTab(id, btn) {
   };
   document.getElementById('page-title').textContent = titles[id] || '';
   if (id === 'qring') loadQringHistory();
+  if (id === 'proactive') loadProactiveState();
   if (id === 'kb') loadKB();
   if (id === 'memory') loadMemories();
   if (id === 'voiceprint') { loadVoiceprints(); loadUtterances(); }
@@ -691,6 +776,18 @@ function initSSE() {
     const ev = JSON.parse(e.data);
     if (ev.halo_mode === 'red_flash' && !ev.event_type.startsWith('ring_sos_')) toast('🚨 ' + ev.text);
   });
+  es.addEventListener('proactive_engine_log', (e) => {
+    const ev = JSON.parse(e.data);
+    toast(`🤖 主动关怀 [${ev.topic || ev.trigger_kind}]：${(ev.speech || '').slice(0, 26)}`);
+    loadProactiveState();
+  });
+  es.addEventListener('reminder_upd', () => loadProactiveState());
+  es.addEventListener('reminder_missed', (e) => {
+    const ev = JSON.parse(e.data);
+    toast(`⚠️ ${ev.message || '有用药/提醒超时未确认'}`);
+    loadProactiveState();
+  });
+  es.addEventListener('proactive_state_upd', () => loadProactiveState());
 }
 
 function updateRingSos(sos) {
@@ -1837,10 +1934,148 @@ async function cycleDdsdMode() {
   await setDdsdMode(nxt);
 }
 
+// ==================== PROACTIVE CARE ENGINE ====================
+async function loadProactiveState() {
+  try {
+    const d = await api('/api/proactive/state');
+    const p = d.prefs || {};
+    const adh = d.adherence || {};
+    const rems = d.reminders || [];
+    const logs = d.logs || [];
+
+    document.getElementById('nav-proactive-cnt').textContent = `${rems.filter(r => r.enabled).length} 项`;
+    document.getElementById('pe-adherence-badge').textContent =
+      `💊 今日用药依从率 ${adh.medication_adherence_pct ?? 100}% (${adh.medication_taken ?? 0}/${adh.medication_total ?? 0})`;
+
+    document.getElementById('pe-enabled').checked = !!p.enabled;
+    document.getElementById('pe-morning').checked = !!p.morning_briefing_enabled;
+    document.getElementById('pe-sedentary').checked = !!p.sedentary_chat_enabled;
+    document.getElementById('pe-aiscan').checked = !!p.ai_autonomous_scan_enabled;
+    document.getElementById('pe-mstart').value = p.morning_window_start || '06:30';
+    document.getElementById('pe-mend').value = p.morning_window_end || '10:30';
+    document.getElementById('pe-qstart').value = p.quiet_start || '22:30';
+    document.getElementById('pe-qend').value = p.quiet_end || '06:30';
+    document.getElementById('pe-sedmin').value = p.sedentary_threshold_min || 45;
+    document.getElementById('pe-city').value = p.city || '北京';
+
+    const repCn = { daily: '每天', once: '单次', workdays: '工作日', weekends: '周末' };
+    document.getElementById('pe-rem-list').innerHTML = rems.map(r => {
+      const statusTag = r.acked_today
+        ? '<span class="voice-tag" style="background:#dcfce7;color:#15803d;">✅ 今日已确认</span>'
+        : (r.pending_presence
+          ? '<span class="voice-tag" style="background:#fef3c7;color:#b45309;">⏳ 房内无人·待人回补播</span>'
+          : (r.fired_today ? '<span class="voice-tag" style="background:#fee2e2;color:#b91c1c;">🔔 已播报·待确认</span>' : '<span class="voice-tag">待到点</span>'));
+      return `
+        <div class="list-item">
+          <div>
+            <b>${esc(r.remind_time)} · ${esc(r.title)}</b>
+            <span class="voice-tag" style="margin-left:6px;">${esc(r.category_label)}</span>
+            <span style="font-size:11px;color:var(--muted);margin-left:4px;">${repCn[r.repeat_type] || r.repeat_type}${r.remind_date ? ' ' + esc(r.remind_date) : ''}</span>
+            <div style="margin-top:4px;">${statusTag}${r.content ? `<span style="font-size:12px;color:var(--muted);margin-left:8px;">${esc(r.content)}</span>` : ''}</div>
+          </div>
+          <div class="row" style="gap:6px;">
+            ${!r.acked_today ? `<button class="btn btn-teal btn-sm" onclick="ackCareReminder(${r.id})">✅ 打卡</button>` : ''}
+            <button class="btn btn-danger btn-sm" onclick="delCareReminder(${r.id})">删</button>
+          </div>
+        </div>`;
+    }).join('') || '<div style="color:var(--muted);font-size:13px;">暂无定时提醒，可在上方添加或直接对小灵说“每天早上八点提醒我吃降压药”！</div>';
+
+    document.getElementById('pe-log-list').innerHTML = logs.map(lg => `
+      <div class="list-item">
+        <div>
+          <span class="voice-tag">${esc(lg.topic || lg.trigger_kind)}</span>
+          <span style="font-size:11px;color:var(--muted);margin-left:6px;">${esc((lg.created_at || '').replace('T', ' '))} · ${esc(lg.delivery_status || '')}</span>
+          <div style="margin-top:5px;font-size:13px;line-height:1.5;">${esc(lg.speech)}</div>
+        </div>
+      </div>`).join('') || '<div style="color:var(--muted);font-size:13px;">暂无主动关怀日志，可点击上方按钮立即演练。</div>';
+  } catch (e) { console.error(e); }
+}
+
+async function saveProactivePrefs() {
+  try {
+    await api('/api/proactive/prefs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: document.getElementById('pe-enabled').checked,
+        morning_briefing_enabled: document.getElementById('pe-morning').checked,
+        sedentary_chat_enabled: document.getElementById('pe-sedentary').checked,
+        ai_autonomous_scan_enabled: document.getElementById('pe-aiscan').checked,
+        morning_window_start: document.getElementById('pe-mstart').value.trim(),
+        morning_window_end: document.getElementById('pe-mend').value.trim(),
+        quiet_start: document.getElementById('pe-qstart').value.trim(),
+        quiet_end: document.getElementById('pe-qend').value.trim(),
+        sedentary_threshold_min: parseInt(document.getElementById('pe-sedmin').value, 10) || 45,
+        city: document.getElementById('pe-city').value.trim() || '北京',
+      })
+    });
+    toast('✅ 主动关怀调度策略已保存生效');
+    await loadProactiveState();
+  } catch (e) { toast('保存失败: ' + e.message); }
+}
+
+async function addCareReminder() {
+  const title = document.getElementById('rem-title').value.trim();
+  const remind_time = document.getElementById('rem-time').value.trim();
+  if (!title) return toast('请填写提醒事项标题');
+  try {
+    await api('/api/reminders', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title,
+        remind_time,
+        category: document.getElementById('rem-cat').value,
+        repeat_type: document.getElementById('rem-rep').value,
+        content: document.getElementById('rem-note').value.trim(),
+        created_by: 'console',
+      })
+    });
+    document.getElementById('rem-title').value = '';
+    document.getElementById('rem-note').value = '';
+    toast(`✅ 已添加提醒：${remind_time} ${title}`);
+    await loadProactiveState();
+  } catch (e) { toast('添加失败: ' + e.message); }
+}
+
+async function ackCareReminder(id) {
+  try {
+    await api('/api/reminders/ack', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reminder_id: id })
+    });
+    toast('✅ 已打卡确认');
+    await loadProactiveState();
+  } catch (e) { toast(e.message); }
+}
+
+async function delCareReminder(id) {
+  try {
+    await api('/api/reminders/' + id, { method: 'DELETE' });
+    toast('已删除提醒');
+    await loadProactiveState();
+  } catch (e) { toast(e.message); }
+}
+
+async function triggerProactive(kind) {
+  toast('⏳ 正在生成并触发主动关怀播报...');
+  try {
+    const res = await api('/api/proactive/trigger', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, force: true })
+    });
+    if (res.spoken) {
+      toast(`🤖 已触发 [${res.topic}] (${res.delivery_status})：${(res.speech || '').slice(0, 32)}`);
+    } else {
+      toast(`ℹ️ 巡检完成：${res.reason || res.skipped || '暂无需要播报项'}`);
+    }
+    await loadProactiveState();
+  } catch (e) { toast('演练失败: ' + e.message); }
+}
+
 async function refreshAll() {
   try {
     await refreshOverview();
     await loadQringHistory();
+    await loadProactiveState();
     await loadChatHistory();
     await loadDdsdEvents();
     await loadMemories();

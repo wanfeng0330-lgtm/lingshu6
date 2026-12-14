@@ -50,6 +50,8 @@ class _LanDiscoveryProtocol(asyncio.DatagramProtocol):
         src_ip = addr[0]
         if role not in ("c3", "s3"):
             return
+        if role == "s3":
+            set_esp32_s3_ip(src_ip)
         reply = f"LINGSHU_HUB|{settings.edge_port}|8003|8001".encode("utf-8")
         if self._transport is not None:
             self._transport.sendto(reply, addr)
@@ -163,16 +165,27 @@ async def push_proactive_speech(
 
                 status = reported
                 if attempt == 0 and reported == "offline" and target == default_target:
+                    if not _esp32_s3_ip:
+                        try:
+                            dev_url = settings.xiaozhi_proactive_url.replace("/api/lingshu/speak", "/api/lingshu/devices")
+                            dr = await client.get(dev_url, headers=headers)
+                            if dr.status_code == 200:
+                                for d in (dr.json().get("devices") or []):
+                                    if d.get("client_ip"):
+                                        set_esp32_s3_ip(str(d["client_ip"]))
+                                        break
+                        except Exception:
+                            pass
                     emotion = "shocked" if halo_mode == "red_flash" else "neutral"
                     send_udp_wake_to_s3(halo_mode, emotion, text)
                 if attempt == 6:
                     break
                 if attempt == 5 and reported == "tts_unavailable":
                     payload["allow_text_only"] = True
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.6)
 
     try:
-        await asyncio.wait_for(dispatch(), timeout=7.0)
+        await asyncio.wait_for(dispatch(), timeout=8.0)
     except (asyncio.TimeoutError, httpx.HTTPError) as exc:
         status = "unconfirmed"
         detail = f"语音服务请求中断或超时：{type(exc).__name__}"

@@ -184,6 +184,55 @@ SET_DDSD_MODE_DESC = {
     },
 }
 
+MANAGE_REMINDERS_DESC = {
+    "type": "function",
+    "function": {
+        "name": "lingshu_manage_reminders",
+        "description": "管理老人的定时吃药提醒、健康测量、复诊预约或任意重要生活待办（如“每天早上8点提醒我吃降压药”“20分钟后提醒我关火”“明天下午3点去医院复查”“我吃过药了/办完了”“我今天还有啥提醒”“取消吃药提醒”）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "list", "ack", "delete"],
+                    "description": "动作类型：create(新建提醒)、list(查询今日提醒与服药打卡)、ack(确认已服药/已完成提醒)、delete(取消删除提醒)",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "提醒标题或要删除/确认的关键词，例如“吃降压药”“关火”“测血压”“医院复查”",
+                },
+                "remind_time": {
+                    "type": "string",
+                    "description": "24小时制提醒时刻 HH:MM，例如“08:00”“15:30”（使用 delay_minutes 倒计时可留空）",
+                },
+                "delay_minutes": {
+                    "type": "integer",
+                    "description": "相对当前时间多少分钟后提醒（例如“20分钟后提醒我关火”填 20）",
+                },
+                "repeat_type": {
+                    "type": "string",
+                    "enum": ["daily", "once", "workdays", "weekends"],
+                    "description": "重复周期：每天填 daily，一次性填 once，工作日填 workdays，周末填 weekends",
+                },
+                "remind_date": {
+                    "type": "string",
+                    "description": "一次性提醒日期（YYYY-MM-DD 或 today/tomorrow，可留空自动推算）",
+                },
+                "category": {
+                    "type": "string",
+                    "enum": ["medication", "health_check", "appointment", "life", "custom"],
+                    "description": "分类：吃药填 medication，测血压/喝水填 health_check，看病复查填 appointment，日常要事填 life",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "备注/剂量说明，如“饭后一片”“记得带医保卡”",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+}
+
 
 @register_function("lingshu_get_vitals_and_safety", GET_VITALS_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_get_vitals_and_safety(conn=None):
@@ -378,3 +427,102 @@ async def lingshu_set_ddsd_mode(conn=None, mode: str = "standard"):
         )
     except Exception as exc:
         return ActionResponse(Action.REQLLM, f"切换防插嘴模式失败：{exc}", None)
+
+
+@register_function("lingshu_manage_reminders", MANAGE_REMINDERS_DESC, ToolType.SYSTEM_CTL)
+async def lingshu_manage_reminders(
+    conn=None,
+    action: str = "list",
+    title: str = "",
+    remind_time: str = "",
+    delay_minutes: int | None = None,
+    repeat_type: str = "daily",
+    remind_date: str = "",
+    category: str = "life",
+    content: str = "",
+):
+    act = (action or "list").strip().lower()
+    try:
+        async with httpx.AsyncClient(timeout=4.0, trust_env=False, headers=_service_headers()) as client:
+            if act == "create":
+                if not title.strip():
+                    return ActionResponse(Action.REQLLM, "请礼貌反问用户具体要提醒什么事项和时间。", None)
+                payload = {
+                    "title": title.strip(),
+                    "remind_time": remind_time.strip(),
+                    "content": content.strip(),
+                    "category": category or "life",
+                    "repeat_type": repeat_type or ("once" if delay_minutes else "daily"),
+                    "remind_date": remind_date.strip(),
+                    "created_by": "voice",
+                }
+                if delay_minutes is not None and int(delay_minutes) > 0:
+                    payload["delay_minutes"] = int(delay_minutes)
+                resp = await client.post(f"{EDGE_HUB_URL}/api/reminders", json=payload)
+                resp.raise_for_status()
+                rec = resp.json()["reminder"]
+                rep_cn = {"daily": "每天", "once": "单次", "workdays": "工作日", "weekends": "周末"}.get(
+                    rec["repeat_type"], rec["repeat_type"]
+                )
+                return ActionResponse(
+                    Action.REQLLM,
+                    f"已成功设置提醒：{rep_cn} {rec['remind_time']}「{rec['title']}」（分类：{rec['category_label']}）。请按你的性格简短自然地确认已记下，到点会主动开口提醒。",
+                    None,
+                )
+
+            if act == "ack":
+                resp = await client.post(f"{EDGE_HUB_URL}/api/reminders/ack", json={"keyword": title.strip()})
+                resp.raise_for_status()
+                data = resp.json()
+                if data.get("ok") and data.get("reminder"):
+                    rec = data["reminder"]
+                    adh = data.get("adherence", {})
+                    return ActionResponse(
+                        Action.REQLLM,
+                        f"已帮用户打卡完成「{rec['title']}」；今日用药依从率 {adh.get('medication_adherence_pct', 100)}%。请按你的性格暖心夸一句并确认打卡成功。",
+                        None,
+                    )
+                return ActionResponse(
+                    Action.REQLLM,
+                    "当前列表里没有待确认的提醒或用药计划。请用自然口语告诉用户今天已经没有待打卡的提醒啦。",
+                    None,
+                )
+
+            if act == "delete":
+                resp = await client.post(f"{EDGE_HUB_URL}/api/reminders/delete", json={"keyword": title.strip()})
+                resp.raise_for_status()
+                data = resp.json()
+                if data.get("ok") and data.get("deleted"):
+                    return ActionResponse(
+                        Action.REQLLM,
+                        f"已取消并删除提醒「{data['deleted']['title']}」。请简短回复确认。",
+                        None,
+                    )
+                return ActionResponse(
+                    Action.REQLLM,
+                    f"没有找到包含「{title}」的提醒事项，请简短告知用户。",
+                    None,
+                )
+
+            # list
+            resp = await client.get(f"{EDGE_HUB_URL}/api/reminders")
+            resp.raise_for_status()
+            data = resp.json()
+            items = [r for r in data.get("reminders", []) if r.get("enabled")]
+            if not items:
+                return ActionResponse(
+                    Action.REQLLM,
+                    "当前还没有设置任何定时提醒或吃药计划。请自然告诉用户随时可以口头让你定提醒，比如“每天早上八点提醒我吃降压药”。",
+                    None,
+                )
+            lines = [
+                f"{r['remind_time']}「{r['title']}」({'已确认' if r.get('acked_today') else '待执行'})"
+                for r in items[:8]
+            ]
+            return ActionResponse(
+                Action.REQLLM,
+                f"当前已设置的提醒共 {len(items)} 条：" + "；".join(lines) + "。请用自然口语简短念给用户听。",
+                None,
+            )
+    except Exception as exc:
+        return ActionResponse(Action.REQLLM, f"日程提醒服务暂时连接异常：{exc}", None)

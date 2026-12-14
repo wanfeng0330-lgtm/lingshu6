@@ -11,10 +11,12 @@ DEVICE_POST_PATHS = frozenset({
 SERVICE_POST_PATHS = frozenset({
     "/api/utterances/ingest", "/api/chat/event", "/api/ddsd/event", "/api/sos/cancel",
     "/api/safety/estop", "/api/home/device", "/api/memory/edge", "/voiceprint/identify",
-    "/api/voice/settings",
+    "/api/voice/settings", "/api/reminders", "/api/reminders/ack", "/api/reminders/delete",
+    "/api/proactive/trigger",
 })
 SERVICE_GET_PATHS = frozenset({
     "/api/context", "/api/vitals/latest", "/api/kb/search", "/voiceprint/health",
+    "/api/reminders", "/api/proactive/state",
 })
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 

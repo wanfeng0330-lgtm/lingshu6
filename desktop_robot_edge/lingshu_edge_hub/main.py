@@ -40,6 +40,7 @@ from .proactive_bridge import (
     start_lan_discovery_server,
     stop_confirmation_text,
 )
+from .proactive_engine import proactive_engine
 from .qring_service import QRingMonitorService
 from .rag_kb import knowledge_base
 from .rasc_gate import HEATING_MAX_C, HEATING_MIN_C, RascAssessment, check_action_allowed, evaluate_rasc
@@ -251,6 +252,7 @@ async def lifespan(_app: FastAPI):
     qring_service.start()
     ring_touch_daemon.start(asyncio.get_running_loop())
     watchdog = asyncio.create_task(_safety_watchdog())
+    proactive_scheduler = asyncio.create_task(proactive_engine.run_scheduler_loop())
     try:
         yield
     finally:
@@ -258,7 +260,7 @@ async def lifespan(_app: FastAPI):
         await qring_service.stop()
         await ring_sos.close()
         await demo_ring_sos.close()
-        tasks = [watchdog, *_background_tasks]
+        tasks = [watchdog, proactive_scheduler, *_background_tasks]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -541,7 +543,7 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
         online_caps.append(f"本地音乐库(已在线，共 {len(local_songs)} 首，支持语音点歌/随机播放)")
     else:
         offline_caps.append("本地音乐库(曲库为空，暂无歌曲)")
-    online_caps.append("实时天气查询、今日热点新闻播报与实时联网搜索")
+    online_caps.append("实时天气查询、今日热点新闻播报、实时联网搜索与主动日程用药提醒")
 
     if q.connected:
         via_prefix = "已通过 ESP32-C3 微网关直连真机指环" if q.source == "esp32_c3_gateway" else "已直连真机指环"
@@ -581,6 +583,14 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
     if local_songs:
         ctx["本地音乐库现成歌曲"] = "、".join(f"《{s['title']}》" for s in local_songs[:20])
 
+    # 注入今日日程/用药提醒，方便对话时随时问答与确认打卡
+    active_rems = proactive_engine.list_reminders(only_enabled=True)
+    if active_rems:
+        ctx["今日日程与用药提醒"] = "；".join(
+            f"{it['remind_time']} {it['title']}({'已确认' if it['acked_today'] else '待执行'})"
+            for it in active_rems[:8]
+        )
+
     # 仅当对应硬件真实在线时，才把它的详细状态注入上下文，彻底避免模型看到离线外设而误问用户！
     if r.online:
         ctx["客厅雷达人体存在"] = "有人" if r.presence else "无人"
@@ -616,6 +626,7 @@ async def ingest_esp32_utterance(
         device_id=device_id,
         session_id=session_id,
     )
+    proactive_engine.note_user_activity()
     event_bus.publish("utterance", rec)
     event_bus.publish(
         "chat",
@@ -663,6 +674,8 @@ async def ingest_chat_event(evt: ChatEventIn) -> dict[str, Any]:
     )
     if msg:
         event_bus.publish("chat", msg)
+    if evt.role == "user":
+        proactive_engine.note_user_activity()
     if evt.role == "user" and evt.trigger_memory and edge_settings.cloud_memory_enabled:
         asyncio.create_task(
             extract_and_store_memories(
@@ -1202,6 +1215,15 @@ async def ingest_radar_event(evt: RadarEventIn, request: Request) -> dict[str, A
         _start_background(_on_qring_arrive_home())
         welcome_rec = True
 
+    _start_background(
+        proactive_engine.on_radar_presence_update(
+            was_present=was_present,
+            now_present=evt.presence,
+            distance_cm=evt.distance_cm,
+            sedentary_min=evt.sedentary_minutes,
+        )
+    )
+
     event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
     return {
         "accepted": True,
@@ -1665,3 +1687,134 @@ async def simulate_arrival(
 ) -> dict[str, Any]:
     result = await simulate_vitals(VitalsSimulateIn(heart_rate_bpm=heart_rate_bpm, spo2_pct=spo2_pct, battery_pct=88))
     return {"event": "arrival_home_welcome", **result}
+
+
+# ==============================================================================
+# 9. 主动健康与生活关怀调度引擎（日程/用药闭环 + 晨间简报 + 久坐主动聊 + AI自主巡检）
+# ==============================================================================
+class ReminderCreateIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=80)
+    remind_time: str = Field(default="")
+    content: str = Field(default="", max_length=200)
+    category: str = Field(default="life")
+    repeat_type: str = Field(default="daily")
+    remind_date: str = Field(default="")
+    priority: str = Field(default="medium")
+    require_ack: bool | None = None
+    delay_minutes: int | None = Field(default=None, ge=1, le=1440)
+    created_by: str = Field(default="console")
+
+
+class ReminderAckIn(BaseModel):
+    reminder_id: int | None = None
+    keyword: str = Field(default="")
+
+
+class ReminderDeleteIn(BaseModel):
+    reminder_id: int | None = None
+    keyword: str = Field(default="")
+
+
+class ProactivePrefsIn(BaseModel):
+    enabled: bool | None = None
+    morning_briefing_enabled: bool | None = None
+    morning_window_start: str | None = None
+    morning_window_end: str | None = None
+    sedentary_chat_enabled: bool | None = None
+    sedentary_threshold_min: int | None = Field(default=None, ge=5, le=240)
+    ai_autonomous_scan_enabled: bool | None = None
+    ai_scan_interval_min: int | None = Field(default=None, ge=5, le=240)
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    global_cooldown_min: int | None = Field(default=None, ge=1, le=180)
+    sedentary_cooldown_min: int | None = Field(default=None, ge=5, le=360)
+    city: str | None = None
+
+
+class ProactiveTriggerIn(BaseModel):
+    kind: Literal["morning_briefing", "sedentary_companion", "ai_autonomous_scan", "check_reminders"] = "ai_autonomous_scan"
+    force: bool = True
+
+
+@app.get("/api/proactive/state", tags=["主动关怀引擎"])
+async def get_proactive_engine_state() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "prefs": proactive_engine.get_prefs(),
+        "reminders": proactive_engine.list_reminders(),
+        "adherence": proactive_engine.get_adherence_summary(),
+        "logs": proactive_engine.list_logs(limit=25),
+    }
+
+
+@app.post("/api/proactive/prefs", tags=["主动关怀引擎"])
+async def update_proactive_engine_prefs(req: ProactivePrefsIn) -> dict[str, Any]:
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    prefs = proactive_engine.update_prefs(updates)
+    return {"ok": True, "prefs": prefs}
+
+
+@app.post("/api/proactive/trigger", tags=["主动关怀引擎"])
+async def trigger_proactive_engine(req: ProactiveTriggerIn) -> dict[str, Any]:
+    if req.kind == "morning_briefing":
+        return await proactive_engine.trigger_morning_briefing(force=req.force)
+    if req.kind == "sedentary_companion":
+        return await proactive_engine.trigger_sedentary_companion(force=req.force)
+    if req.kind == "check_reminders":
+        res = await proactive_engine.evaluate_reminders()
+        return {"ok": True, "fired_count": len(res), "results": res}
+    return await proactive_engine.trigger_ai_autonomous_scan(force=req.force)
+
+
+@app.get("/api/reminders", tags=["主动关怀引擎"])
+async def list_care_reminders() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "reminders": proactive_engine.list_reminders(),
+        "adherence": proactive_engine.get_adherence_summary(),
+    }
+
+
+@app.post("/api/reminders", tags=["主动关怀引擎"])
+async def create_care_reminder(req: ReminderCreateIn) -> dict[str, Any]:
+    try:
+        rec = proactive_engine.create_reminder(
+            title=req.title,
+            remind_time=req.remind_time,
+            content=req.content,
+            category=req.category,
+            repeat_type=req.repeat_type,
+            remind_date=req.remind_date,
+            priority=req.priority,
+            require_ack=req.require_ack,
+            delay_minutes=req.delay_minutes,
+            created_by=req.created_by,
+        )
+        return {"ok": True, "reminder": rec, "adherence": proactive_engine.get_adherence_summary()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/reminders/ack", tags=["主动关怀引擎"])
+async def ack_care_reminder(req: ReminderAckIn) -> dict[str, Any]:
+    rec = proactive_engine.acknowledge_reminder(reminder_id=req.reminder_id, keyword=req.keyword)
+    if rec is None:
+        return {"ok": False, "message": "当前没有待确认的提醒事项", "adherence": proactive_engine.get_adherence_summary()}
+    return {"ok": True, "reminder": rec, "adherence": proactive_engine.get_adherence_summary()}
+
+
+@app.post("/api/reminders/delete", tags=["主动关怀引擎"])
+async def delete_care_reminder_post(req: ReminderDeleteIn) -> dict[str, Any]:
+    if req.reminder_id is not None:
+        ok = proactive_engine.delete_reminder(req.reminder_id)
+        return {"ok": ok, "deleted_id": req.reminder_id}
+    rec = proactive_engine.delete_reminder_by_keyword(req.keyword)
+    return {"ok": rec is not None, "deleted": rec}
+
+
+@app.delete("/api/reminders/{reminder_id}", tags=["主动关怀引擎"])
+async def delete_care_reminder(reminder_id: int) -> dict[str, Any]:
+    ok = proactive_engine.delete_reminder(reminder_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="提醒不存在")
+    return {"ok": True, "deleted_id": reminder_id}

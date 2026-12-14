@@ -129,6 +129,7 @@ Intent:
     - lingshu_cancel_sos
     - lingshu_search_tcm_knowledge
     - lingshu_remember_health_note
+    - lingshu_manage_reminders
     - lingshu_switch_voice
     - lingshu_set_ddsd_mode
     - get_weather
@@ -145,6 +146,7 @@ Intent:
     - lingshu_cancel_sos
     - lingshu_search_tcm_knowledge
     - lingshu_remember_health_note
+    - lingshu_manage_reminders
     - lingshu_switch_voice
     - lingshu_set_ddsd_mode
     - get_weather

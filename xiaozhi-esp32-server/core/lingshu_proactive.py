@@ -66,8 +66,14 @@ class OnlineDeviceRegistry:
             self._conns.pop(key, None)
 
     def get(self, device_id: str | None = None) -> Any | None:
-        if device_id:
-            return self._conns.get(_voice_id(device_id))
+        raw = (device_id or "").strip()
+        if raw and raw.lower() not in ("auto", "default", "*", "lingshu-v5-livingroom-01"):
+            return self._conns.get(_voice_id(raw))
+        if raw:
+            hit = self._conns.get(_voice_id(raw))
+            if hit is not None:
+                return hit
+        # 默认逻辑设备 ID 或未指定时，仅在单设备在线场景下路由到该设备
         return next(iter(self._conns.values())) if len(self._conns) == 1 else None
 
     def list_devices(self) -> list[dict[str, Any]]:
@@ -185,7 +191,7 @@ async def send_proactive_to_conn(
     ready = getattr(tts, "tts_text_queue", None) is not None
     if not ready and not allow_text_only:
         return {"ok": False, "delivery_status": "tts_unavailable"}
-    if getattr(conn, "client_is_speaking", False):
+    if getattr(conn, "client_is_speaking", False) or getattr(conn, "is_playing_music", False):
         return {"ok": False, "delivery_status": "busy"}
 
     sid = uuid.uuid4().hex if ready else None
