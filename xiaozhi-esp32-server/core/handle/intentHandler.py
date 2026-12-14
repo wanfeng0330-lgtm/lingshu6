@@ -142,7 +142,7 @@ async def process_intent_result(
         reason = str(function_args.get("reason") or "旁白/非指向性语音")
         streak = int(getattr(conn, "_ddsd_ignore_streak", 0)) + 1
         conn._ddsd_ignore_streak = streak
-        sleep_limit = 2 if ddsd_mode == "strict" else 3
+        sleep_limit = 2 if ddsd_mode == "strict" else 5
         decision = "IGNORE"
         if streak >= sleep_limit:
             conn._ddsd_ignore_streak = 0

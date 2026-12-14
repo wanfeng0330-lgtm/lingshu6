@@ -51,12 +51,15 @@ class IntentProvider(IntentProviderBase):
             "请结合对话上文、说话人声纹、客厅毫米波雷达与音量信息，判断用户最后一句的真实意图并输出唯一 JSON。\n\n"
             f"{functions_desc}\n"
             "【特殊内置路由动作（与工具格式相同，均用 function_call 返回）】\n"
-            "1. continue_chat：用户确实在跟小灵常规聊天、提问、求助或倾诉，且无需调用上方工具。\n"
+            "1. continue_chat：默认首选动作！当前处于唤醒对话状态，只要用户是在闲聊、提问、求助、倾诉、吐槽、分享生活、聊设备/技术，哪怕像随口感慨或话说到一半被截断，只要无需调用上方工具，均返回 continue_chat。\n"
             "   返回：{\"function_call\": {\"name\": \"continue_chat\"}}\n"
             "2. result_for_context：仅限查询纯当前几点钟、今天几月几号、星期几、农历日期或设备所在城市！严禁将“天气”或“新闻”路由到 result_for_context！\n"
             "   返回：{\"function_call\": {\"name\": \"result_for_context\"}}\n"
-            "3. ignore_side_talk：用户没有在跟小灵说话（对旁边家人朋友讲话、自言自语、电视/短视频/广告台词、"
-            "无承接助手提问的孤立口头禅应答如“嗯/对对对”、或背景声误识别成语义不通的碎语乱句）。\n"
+            "3. ignore_side_talk：高门槛拒识动作，仅在【高度确定】语音来源不是面向小灵时使用——"
+            "标准模式下严格限定为以下三类：(a) 明确呼喊旁边真实人类/家人/朋友说话（如“妈帮我拿一下”“老公吃饭了”）；"
+            "(b) 明显的电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）；"
+            "(c) 无承接上文的孤立 1~2 字口头禅（如“嗯”“哦”“呃”）或完全无意义的极短低音量背景杂音。"
+            "严禁将用户随口感慨、自言自语、聊设备硬件、提问、调侃或说到一半的句子判为 ignore_side_talk！\n"
             "   返回：{\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
             "4. sleep_standby：用户正在接打电话（如“喂哪位”“我在忙待会儿回你”）、或要离开/不需要被打扰。\n"
             "   返回：{\"function_call\": {\"name\": \"sleep_standby\", \"arguments\": {\"reason\": \"简短原因\"}}}\n\n"
@@ -110,7 +113,7 @@ class IntentProvider(IntentProviderBase):
         radar: dict,
     ) -> str:
         spk = (speaker_name or "").strip() or "未知说话人"
-        spk_desc = f"{spk}(未注册声纹/可能是电视或旁人)" if spk == "未知说话人" else f"{spk}(已注册主人)"
+        spk_desc = f"{spk}(未注册声纹，可能是客人或近场直接对话)" if spk == "未知说话人" else f"{spk}(已注册主人)"
 
         if radar.get("online"):
             radar_desc = f"有人 距离{radar.get('distance_cm', '--')}厘米" if radar.get("presence") else "无人(不在机身旁)"
@@ -135,9 +138,15 @@ class IntentProvider(IntentProviderBase):
             )
         else:
             policy = (
-                "当前为标准防插嘴模式(standard)：对小灵聊天/提问/指代/指令/顺着上文接话放行；"
-                "明确对旁边家人讲话、自言自语、电视广告台词、语义不通的背景噪声乱码、或未承接提问的孤立“嗯/哦/对对对”，判 ignore_side_talk；"
-                "明显接打电话或离开现场，判 sleep_standby。"
+                "当前为标准防插嘴模式(standard)——已处于唤醒对话中，采用【白名单窄过滤】原则：\n"
+                "除下方明确旁白外，其余一切发言（包括随口碎碎念、聊生活/设备、没说完被断句的半句话、闲聊、提问）全部返回工具或 continue_chat：\n"
+                "  1) 明确喊旁边家人/朋友说话（如“妈帮我拿一下遥控器”“老公吃饭了”）-> ignore_side_talk\n"
+                "  2) 仅当说话人为【未知说话人】且内容为明显电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）-> ignore_side_talk（已注册主人的声音绝不可能是电视/广告！）\n"
+                "  3) 孤立 1~2 字弱音量语气词（如“嗯。”“哦。”且音量偏弱）-> ignore_side_talk\n"
+                "  4) 明确正在接打电话（如“喂哪位/我在忙待会儿回你”）-> sleep_standby\n"
+                "【校准示例】\n"
+                "- “今天换了个新杯子喝水顺手多了，你觉得它。” -> {\"function_call\": {\"name\": \"continue_chat\"}}\n"
+                "- “妈，帮我拿一下遥控器。” -> {\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"喊家人说话\"}}}"
             )
         return (
             f"[DDSD_POLICY]\n{policy}\n"
