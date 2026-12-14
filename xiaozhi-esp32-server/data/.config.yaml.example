@@ -73,7 +73,7 @@ VAD:
     threshold: 0.5
     threshold_low: 0.3
     model_dir: models/snakers4_silero-vad
-    min_silence_duration_ms: 550
+    min_silence_duration_ms: 450
 ASR:
   SherpaASR:
     type: sherpa_onnx_local

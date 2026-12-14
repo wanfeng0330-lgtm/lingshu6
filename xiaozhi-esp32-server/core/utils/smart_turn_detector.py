@@ -128,12 +128,25 @@ class SmartTurnDetector:
             self._session = None
             self.ready = False
 
-    def predict(self, pcm_int16_bytes: bytes) -> Tuple[float, int]:
-        """返回 (turn_completed_probability, inference_latency_ms)。"""
+    def predict(
+        self, pcm_int16_bytes: bytes, trailing_silence_ms: int = 0
+    ) -> Tuple[float, int]:
+        """返回 (turn_completed_probability, inference_latency_ms)。
+
+        参照 Pipecat LocalSmartTurnAnalyzerV3：若尾部静音超过 220ms，裁剪多余静音至 ~200ms，
+        让 Whisper Tiny 编码器聚焦在说话末尾语调上，避免长静音拉偏完成概率。
+        """
         if not self.ready or self._session is None:
             return 1.0, 0
         t0 = time.monotonic()
-        feats = _extract_whisper_log_mel(pcm_int16_bytes)
+        audio_bytes = pcm_int16_bytes
+        if trailing_silence_ms > 220 and audio_bytes:
+            excess_ms = trailing_silence_ms - 200
+            trim_bytes = int(excess_ms * (SAMPLE_RATE * 2) / 1000)
+            trim_bytes -= trim_bytes % 2
+            if trim_bytes > 0 and len(audio_bytes) - trim_bytes >= SAMPLE_RATE // 2 * 2:
+                audio_bytes = audio_bytes[:-trim_bytes]
+        feats = _extract_whisper_log_mel(audio_bytes)
         out = self._session.run(None, {self._input_name: feats})[0]
         raw_val = float(np.asarray(out).reshape(-1)[0])
         if raw_val < 0.0 or raw_val > 1.0:

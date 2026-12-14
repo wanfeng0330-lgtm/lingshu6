@@ -25,10 +25,20 @@ async def handleAudioMessage(conn: "ConnectionHandler", pcm_frame):
         if not hasattr(conn, "vad_resume_task") or conn.vad_resume_task.done():
             conn.vad_resume_task = asyncio.create_task(resume_vad_detection(conn))
         return
-    # 服务端AEC功能需要实时触发打断
-    if conn.client_aec and have_voice:
-        if conn.client_is_speaking and conn.client_listen_mode != "manual":
-            await handleAbortMessage(conn)
+    # 借鉴 LiveKit min_interruption_duration：播报期需持续有效人声 >= 420ms 才触发服务端打断，避免咳嗽/轻响误掐断
+    if conn.client_is_speaking and conn.client_listen_mode != "manual":
+        if have_voice:
+            now_ms = time.time() * 1000
+            start_ms = float(getattr(conn, "_barge_in_voice_start_ms", 0.0) or 0.0)
+            if start_ms <= 0.0:
+                conn._barge_in_voice_start_ms = now_ms
+            elif conn.client_aec and (now_ms - start_ms) >= 420:
+                conn._barge_in_voice_start_ms = 0.0
+                await handleAbortMessage(conn)
+        else:
+            conn._barge_in_voice_start_ms = 0.0
+    else:
+        conn._barge_in_voice_start_ms = 0.0
     # 设备长时间空闲检测，用于say goodbye
     await no_voice_close_connect(conn, have_voice)
     # 接收音频
@@ -57,7 +67,22 @@ def _is_asr_noise_garbage(raw: str) -> bool:
     return False
 
 
-async def startToChat(conn: "ConnectionHandler", text):
+def _merge_turn_chunks(chunks: list[str], tail: str) -> str:
+    """将 TEN 半句缓冲区中的前半句与新识别的后半句自然拼接，去除前半句尾部孤立句号。"""
+    parts = [re.sub(r"[。\.]+$", "", (c or "").strip()) for c in chunks if (c or "").strip()]
+    tail_clean = (tail or "").strip()
+    if tail_clean:
+        parts.append(tail_clean)
+    return "".join(parts)
+
+
+async def startToChat(conn: "ConnectionHandler", text, _from_flush: bool = False):
+    # 收到新语音（或半句定时器触发）时，先取消遗留的 TEN 半句等待定时器
+    pending_task = getattr(conn, "_unfinished_turn_task", None)
+    if pending_task is not None and not pending_task.done() and not _from_flush:
+        pending_task.cancel()
+        conn._unfinished_turn_task = None
+
     # 检查输入是否是JSON格式（包含说话人信息）
     speaker_name = None
     actual_text = text
@@ -104,46 +129,73 @@ async def startToChat(conn: "ConnectionHandler", text):
         conn.logger.bind(tag=TAG).info(f"过滤 ASR 背景杂音/乱码，跳过本轮回复: {plain_check!r}")
         return
 
-    # 暂存本句干净文本与声纹，交由 intentHandler (intent_llm 统一语义路由+DDSD) 放行后再异步上报 :8002
-    conn._pending_report_text = plain_check
-    conn._pending_report_speaker = speaker_name or ""
+    # TEN 风格半句拼接：若上一句被判 wait_continue 暂存在缓冲区，把前半句和本句合并后强制终结回答
+    buffered_chunks = list(getattr(conn, "_unfinished_turn_chunks", None) or [])
+    merged_from_buffer = False
+    if buffered_chunks and not _from_flush:
+        conn._unfinished_turn_chunks = []
+        merged_clean = _merge_turn_chunks(buffered_chunks, plain_check)
+        conn.logger.bind(tag=TAG).info(
+            f"[Turn-MERGE] 拼接未完半句: {buffered_chunks!r} + {plain_check!r} => {merged_clean!r}"
+        )
+        plain_check = merged_clean
+        if actual_text.strip().startswith("{") and actual_text.strip().endswith("}"):
+            try:
+                j = json.loads(actual_text)
+                j["content"] = merged_clean
+                actual_text = json.dumps(j, ensure_ascii=False)
+            except Exception:
+                actual_text = merged_clean
+        else:
+            actual_text = merged_clean
+        merged_from_buffer = True
 
-    # 保存说话人信息到连接对象
-    if speaker_name:
-        conn.current_speaker = speaker_name
-    else:
-        conn.current_speaker = None
+    conn._force_finalize_turn = bool(_from_flush or merged_from_buffer)
 
-    if conn.need_bind:
-        await check_bind_device(conn)
-        return
+    try:
+        # 暂存本句干净文本与声纹，交由 intentHandler (intent_llm 统一语义路由+DDSD) 放行后再异步上报 :8002
+        conn._pending_report_text = plain_check
+        conn._pending_report_speaker = speaker_name or ""
 
-    # 如果当日的输出字数大于限定的字数
-    if conn.max_output_size > 0:
-        if check_device_output_limit(
-            conn.headers.get("device-id"), conn.max_output_size
-        ):
-            await max_out_size(conn)
+        # 保存说话人信息到连接对象
+        if speaker_name:
+            conn.current_speaker = speaker_name
+        else:
+            conn.current_speaker = None
+
+        if conn.need_bind:
+            await check_bind_device(conn)
             return
 
-    # manual 模式下不打断正在播放的内容
-    if conn.client_is_speaking and conn.client_listen_mode != "manual":
-        await handleAbortMessage(conn)
+        # 如果当日的输出字数大于限定的字数
+        if conn.max_output_size > 0:
+            if check_device_output_limit(
+                conn.headers.get("device-id"), conn.max_output_size
+            ):
+                await max_out_size(conn)
+                return
 
-    # 首先进行意图分析，使用实际文本内容
-    intent_handled = await handle_user_intent(conn, actual_text)
+        # 先做语义意图与旁白/半句判断（借鉴 LiveKit False-Interruption Guard：
+        # 旁白“嗯/电视声”或未说完半句不会提前打断小灵正在播报的话；确认为有效对话后再打断）
+        intent_handled = await handle_user_intent(conn, actual_text)
 
-    if intent_handled:
-        # 如果意图已被处理，不再进行聊天
-        return
+        if intent_handled:
+            # 如果意图已被处理（含工具执行、旁白静默忽略或半句暂存），不再进行常规聊天
+            return
 
-    # 意图未被处理，继续常规聊天流程，使用实际文本内容
-    await send_stt_message(conn, actual_text)
+        # 已确认是对小灵的有效对话：此时再打断仍在播放的旧 TTS
+        if conn.client_is_speaking and conn.client_listen_mode != "manual":
+            await handleAbortMessage(conn)
 
-    # 准备开始新会话
-    conn.client_abort = False
+        # 意图未被处理，继续常规聊天流程，使用实际文本内容
+        await send_stt_message(conn, actual_text)
 
-    conn.executor.submit(conn.chat, actual_text)
+        # 准备开始新会话
+        conn.client_abort = False
+
+        conn.executor.submit(conn.chat, actual_text)
+    finally:
+        conn._force_finalize_turn = False
 
 
 async def no_voice_close_connect(conn: "ConnectionHandler", have_voice):

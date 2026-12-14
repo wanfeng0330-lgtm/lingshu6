@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.connection import ConnectionHandler
+from core.handle.abortHandle import handleAbortMessage
 from core.handle.helloHandle import checkWakeupWords
 from core.handle.reportHandle import enqueue_tool_report
 from core.handle.sendAudioHandle import send_stt_message
@@ -48,6 +49,47 @@ def _discard_pending_utterance(conn: "ConnectionHandler") -> None:
     conn._pending_utterance_wav = None
     conn._pending_report_text = None
     conn._pending_report_speaker = ""
+
+
+async def _flush_unfinished_turn_after(conn: "ConnectionHandler", delay: float = 2.6) -> None:
+    """TEN 风格半句兜底定时器：若用户在 delay 秒内未继续开口，则强制按完整发言提交，绝不静默丢弃。"""
+    try:
+        await asyncio.sleep(delay)
+        if getattr(conn, "stop_event", None) is not None and conn.stop_event.is_set():
+            return
+        if getattr(conn, "client_have_voice", False):
+            # 用户此刻正在继续说话，把合并权留给下一次 startToChat
+            return
+        chunks = list(getattr(conn, "_unfinished_turn_chunks", None) or [])
+        conn._unfinished_turn_chunks = []
+        conn._unfinished_turn_task = None
+        if not chunks:
+            return
+        merged = "".join(c.strip() for c in chunks if (c or "").strip())
+        if not merged:
+            return
+        saved_spk = getattr(conn, "_unfinished_turn_speaker", "") or ""
+        conn._unfinished_turn_speaker = ""
+        saved_wav = getattr(conn, "_unfinished_turn_wav", None)
+        conn._unfinished_turn_wav = None
+        if saved_wav and not getattr(conn, "_pending_utterance_wav", None):
+            conn._pending_utterance_wav = saved_wav
+
+        payload = (
+            json.dumps({"speaker": saved_spk, "content": merged}, ensure_ascii=False)
+            if saved_spk
+            else merged
+        )
+        conn.logger.bind(tag=TAG).info(
+            f"[Turn-FLUSH] 等待 {delay:.1f}s 无续说，自动兜底提交回复 | text={merged!r}"
+        )
+        from core.handle.receiveAudioHandle import startToChat
+
+        await startToChat(conn, payload, _from_flush=True)
+    except asyncio.CancelledError:
+        return
+    except Exception as e:
+        conn.logger.bind(tag=TAG).error(f"[Turn-FLUSH] 兜底提交异常: {e}")
 
 
 async def handle_user_intent(conn: "ConnectionHandler", text: str) -> bool:
@@ -204,12 +246,37 @@ async def process_intent_result(
         await conn.close()
         return True
 
+    # 2.5 TEN 风格半句暂存（wait_continue）：语义明显未说完且尚未拼接时，缓存等待 2.6s 拼接下句；超时自动兜底回复
+    if function_name == "wait_continue" and not getattr(conn, "_force_finalize_turn", False):
+        reason = str(function_args.get("reason") or "话未说完，等待续说")
+        conn._ddsd_ignore_streak = 0
+        chunks = list(getattr(conn, "_unfinished_turn_chunks", None) or [])
+        chunks.append(original_text)
+        conn._unfinished_turn_chunks = chunks
+        conn._unfinished_turn_speaker = getattr(conn, "_pending_report_speaker", "") or ""
+        conn._unfinished_turn_wav = getattr(conn, "_pending_utterance_wav", None)
+        conn._pending_utterance_wav = None
+        old_task = getattr(conn, "_unfinished_turn_task", None)
+        if old_task is not None and not old_task.done():
+            old_task.cancel()
+        conn._unfinished_turn_task = asyncio.create_task(
+            _flush_unfinished_turn_after(conn, delay=2.6)
+        )
+        conn.logger.bind(tag=TAG).info(
+            f"[Turn-WAIT] 检测到未说完半句，暂存等待 2.6s 拼接 | reason={reason} | text={original_text!r}"
+        )
+        return True
+
     # 确认为指向小灵的语音 -> 清零连续旁白计数并落盘录音
     conn._ddsd_ignore_streak = 0
     _fire_utterance_report(conn, original_text)
 
     if function_name == "continue_chat":
         return False
+
+    # 即将执行工具/上下文回复前，若小灵仍在播报旧话，此时再干净打断（LiveKit 验证后打断）
+    if conn.client_is_speaking and conn.client_listen_mode != "manual":
+        await handleAbortMessage(conn)
 
     if function_name == "result_for_context":
         await send_stt_message(conn, original_text)

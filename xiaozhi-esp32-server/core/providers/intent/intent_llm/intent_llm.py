@@ -62,7 +62,12 @@ class IntentProvider(IntentProviderBase):
             "严禁将用户随口感慨、自言自语、聊设备硬件、提问、调侃或说到一半的句子判为 ignore_side_talk！\n"
             "   返回：{\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
             "4. sleep_standby：用户正在接打电话（如“喂哪位”“我在忙待会儿回你”）、或要离开/不需要被打扰。\n"
-            "   返回：{\"function_call\": {\"name\": \"sleep_standby\", \"arguments\": {\"reason\": \"简短原因\"}}}\n\n"
+            "   返回：{\"function_call\": {\"name\": \"sleep_standby\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
+            "5. wait_continue（TEN 风格半句续说缓冲）：仅当用户正在跟小灵说话，但句子【明显说到一半戛然而止】、停在未完结的助动词/连词/指示词上"
+            "（如“因为我今天去买了那个。”“你觉得它能。”“我想让你帮我查一下就是。”），且当前允许等待续说时使用！"
+            "系统会暂存等待 2.6 秒把下半句拼成完整句子再回答，超时也会自动回复绝不丢弃。"
+            "注意：凡是语义已基本完整的提问、闲聊、吐槽或感叹（如“今天好累啊不想干活了”“这个麦收音挺清楚的吧”“你是gay吗”），严禁返回 wait_continue，必须立刻返回对应工具或 continue_chat！\n"
+            "   返回：{\"function_call\": {\"name\": \"wait_continue\", \"arguments\": {\"reason\": \"简短原因\"}}}\n\n"
             "【语义路由铁律（按语义理解，不依赖死板关键词）】\n"
             "1. 音乐点播/续播/换歌：无论用户怎么自然表达（如想听歌、继续放、接着来、再来一首、不想听这首、换个轻快风格、点某歌手或某歌），"
             "必须调用 play_music！若未明确指出 `<musicNames>` 中的歌名或歌手，参数 song_name 必须填 \"random\"。\n"
@@ -139,13 +144,15 @@ class IntentProvider(IntentProviderBase):
         else:
             policy = (
                 "当前为标准防插嘴模式(standard)——已处于唤醒对话中，采用【白名单窄过滤】原则：\n"
-                "除下方明确旁白外，其余一切发言（包括随口碎碎念、聊生活/设备、没说完被断句的半句话、闲聊、提问）全部返回工具或 continue_chat：\n"
+                "除下方明确旁白外，其余一切发言（包括随口碎碎念、聊生活/设备、闲聊、提问）全部返回工具、continue_chat 或 wait_continue：\n"
                 "  1) 明确喊旁边家人/朋友说话（如“妈帮我拿一下遥控器”“老公吃饭了”）-> ignore_side_talk\n"
                 "  2) 仅当说话人为【未知说话人】且内容为明显电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）-> ignore_side_talk（已注册主人的声音绝不可能是电视/广告！）\n"
                 "  3) 孤立 1~2 字弱音量语气词（如“嗯。”“哦。”且音量偏弱）-> ignore_side_talk\n"
                 "  4) 明确正在接打电话（如“喂哪位/我在忙待会儿回你”）-> sleep_standby\n"
+                "  5) 正在对小灵说但明显断在半截/未完结助动词或连词上（且允许等待续说）-> wait_continue（绝不判 ignore_side_talk！）\n"
                 "【校准示例】\n"
-                "- “今天换了个新杯子喝水顺手多了，你觉得它。” -> {\"function_call\": {\"name\": \"continue_chat\"}}\n"
+                "- “今天换了个新杯子，你觉得它能。” -> {\"function_call\": {\"name\": \"wait_continue\", \"arguments\": {\"reason\": \"句子停在'它能'处未说完\"}}}\n"
+                "- “今天好累啊，不想干活了。” -> {\"function_call\": {\"name\": \"continue_chat\"}}\n"
                 "- “妈，帮我拿一下遥控器。” -> {\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"喊家人说话\"}}}"
             )
         return (
@@ -180,8 +187,14 @@ class IntentProvider(IntentProviderBase):
         speaker_name = getattr(conn, "current_speaker", None) or "未知说话人"
         rms = int(getattr(conn, "_last_utterance_rms", 0) or 0)
         ddsd_block = self._build_multimodal_ddsd_hint(ddsd_mode, speaker_name, rms, radar)
+        force_finalize = bool(getattr(conn, "_force_finalize_turn", False))
+        turn_hint = (
+            "[TURN_STATE] 当前已完成半句拼接或等待超时，严格禁止返回 wait_continue，请直接返回对应工具或 continue_chat！"
+            if force_finalize
+            else "[TURN_STATE] 允许对明显截断的半句话返回 wait_continue（完整句子直接返回工具或 continue_chat）。"
+        )
 
-        prompt_full = f"{self.promot}\n<musicNames>{music_file_names}\n</musicNames>\n\n{ddsd_block}"
+        prompt_full = f"{self.promot}\n<musicNames>{music_file_names}\n</musicNames>\n\n{ddsd_block}\n{turn_hint}"
 
         # 最近 4 轮对话历史（跳过 temporary few-shot 和 system）
         hist_lines: list[str] = []
@@ -220,6 +233,8 @@ class IntentProvider(IntentProviderBase):
                 fn = intent_data["function_call"].get("name")
                 args = intent_data["function_call"].get("arguments", {})
                 if ddsd_mode == "off" and fn in ("ignore_side_talk", "sleep_standby"):
+                    return '{"function_call": {"name": "continue_chat"}}'
+                if force_finalize and fn == "wait_continue":
                     return '{"function_call": {"name": "continue_chat"}}'
                 logger.bind(tag=TAG).info(
                     f"[intent_llm {llm_ms}ms] -> {fn} args={args} | text={text!r}"

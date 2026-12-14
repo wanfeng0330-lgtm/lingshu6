@@ -1592,6 +1592,13 @@ class ConnectionHandler:
             if hasattr(self, "audio_buffer"):
                 self.audio_buffer.clear()
 
+            # 清理 TEN 半句拼接缓冲定时器
+            pending_turn_task = getattr(self, "_unfinished_turn_task", None)
+            if pending_turn_task and not pending_turn_task.done():
+                pending_turn_task.cancel()
+            self._unfinished_turn_task = None
+            self._unfinished_turn_chunks = []
+
             # 取消超时任务
             if self.timeout_task and not self.timeout_task.done():
                 self.timeout_task.cancel()
@@ -1730,6 +1737,8 @@ class ConnectionHandler:
         self.client_voice_window.clear()
         self.last_is_voice = False
         self.vad_last_voice_time = 0.0
+        self._smart_turn_hold_until = 0.0
+        self._barge_in_voice_start_ms = 0.0
 
         # Clear ASR buffers
         self.asr_audio.clear()

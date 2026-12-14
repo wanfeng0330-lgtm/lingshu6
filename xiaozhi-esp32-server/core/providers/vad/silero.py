@@ -36,6 +36,17 @@ class VADProvider(VADProviderBase):
 
         self.frame_window_threshold = 3
 
+        try:
+            from core.utils.smart_turn_detector import get_smart_turn_detector
+
+            st = get_smart_turn_detector()
+            if st.ready:
+                logger.bind(tag=TAG).info(
+                    f"[SmartTurn v3.2] 本地 ONNX 语义判停模型已预热就绪: {st.model_path.name}"
+                )
+        except Exception as e:
+            logger.bind(tag=TAG).warning(f"[SmartTurn v3.2] 预热跳过: {e}")
+
     def _init_connection_state(self, conn):
         """为连接初始化独立的 VAD 状态"""
         if not hasattr(conn, "_vad_state"):
