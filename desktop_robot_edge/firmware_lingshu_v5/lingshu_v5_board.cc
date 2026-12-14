@@ -11,6 +11,7 @@
 
 #include "wifi_board.h"
 #include "audio/codecs/no_audio_codec.h"
+#include "audio/codecs/box_audio_codec.h"
 #include "display/lcd_display.h"
 #include "application.h"
 #include "assets/lang_config.h"
@@ -26,6 +27,7 @@
 #include <esp_http_client.h>
 #include <wifi_manager.h>
 #include <driver/spi_common.h>
+#include <driver/i2c_master.h>
 #include <lwip/sockets.h>
 #include <lwip/inet.h>
 #include <cstring>
@@ -57,6 +59,45 @@ private:
     std::string discovered_hub_ip_;
     int radar_fail_streak_ = 0;
     bool was_wifi_connected_ = false;
+#ifdef LINGSHU_AUDIO_BOX_ES8311_ES7210
+    i2c_master_bus_handle_t codec_i2c_bus_ = nullptr;
+    uint8_t detected_es8311_addr_ = AUDIO_CODEC_ES8311_ADDR;
+    uint8_t detected_es7210_addr_ = AUDIO_CODEC_ES7210_ADDR;
+
+    void InitializeCodecI2c() {
+        i2c_master_bus_config_t i2c_bus_cfg = {
+            .i2c_port = I2C_NUM_1,
+            .sda_io_num = AUDIO_CODEC_I2C_SDA_PIN,
+            .scl_io_num = AUDIO_CODEC_I2C_SCL_PIN,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .intr_priority = 0,
+            .trans_queue_depth = 0,
+            .flags = {
+                .enable_internal_pullup = 1,
+            },
+        };
+        ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &codec_i2c_bus_));
+
+        // 启动自动扫描 I2C 总线，自动适配 ES8311 (0x18/0x19) 与 ES7210 (0x40/0x41/0x42/0x43) 不同出厂地址
+        int found = 0;
+        for (uint16_t addr7 = 0x08; addr7 <= 0x77; ++addr7) {
+            if (i2c_master_probe(codec_i2c_bus_, addr7, 30) == ESP_OK) {
+                found++;
+                uint8_t addr8 = (uint8_t)(addr7 << 1);
+                ESP_LOGI(TAG, "Audio I2C device found: 7-bit 0x%02X (8-bit 0x%02X)", addr7, addr8);
+                if (addr7 == 0x18 || addr7 == 0x19) {
+                    detected_es8311_addr_ = addr8;
+                } else if (addr7 >= 0x40 && addr7 <= 0x43) {
+                    detected_es7210_addr_ = addr8;
+                }
+            }
+        }
+        ESP_LOGI(TAG, "Audio I2C scan done (found=%d): ES8311=0x%02X ES7210=0x%02X (SDA=GPIO%d SCL=GPIO%d PA=GPIO%d)",
+                 found, detected_es8311_addr_, detected_es7210_addr_,
+                 (int)AUDIO_CODEC_I2C_SDA_PIN, (int)AUDIO_CODEC_I2C_SCL_PIN, (int)AUDIO_CODEC_PA_PIN);
+    }
+#endif
 
     // 局域网 UDP 9003 自动发现：热点重开导致电脑 IP 变更时，自动更新雷达、OTA 与 WebSocket 地址，彻底免重烧！
     bool DiscoverEdgeHubUdp() {
@@ -405,6 +446,9 @@ public:
                 ESP_LOGI(TAG, "Migrated default display theme to obsidian dark for Lingshu Aura Eyes");
             }
         }
+#ifdef LINGSHU_AUDIO_BOX_ES8311_ES7210
+        InitializeCodecI2c();
+#endif
         InitializeSpiDisplay();
         InitializeButtons();
         GetBacklight()->SetBrightness(80);
@@ -416,7 +460,18 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-#ifdef AUDIO_I2S_METHOD_SIMPLEX
+#ifdef LINGSHU_AUDIO_BOX_ES8311_ES7210
+        static BoxAudioCodec audio_codec(
+            codec_i2c_bus_,
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+            AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS,
+            AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN,
+            detected_es8311_addr_, detected_es7210_addr_, AUDIO_INPUT_REFERENCE,
+            28.0f,  // Physical MIC1 gain
+            2,      // Physical MIC3 playback AEC reference input
+            0.0f);
+        return &audio_codec;
+#elif defined(AUDIO_I2S_METHOD_SIMPLEX)
         static NoAudioCodecSimplex audio_codec(
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,

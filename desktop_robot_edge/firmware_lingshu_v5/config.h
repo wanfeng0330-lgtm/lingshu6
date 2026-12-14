@@ -9,12 +9,27 @@
 //       及 DevKitC v1.0 GPIO48 / v1.1 GPIO38 板载 RGB 灯！）
 // ============================================================================
 
-// ---------- 1. 音频模块（已按实拍图纸锁定：鹿小班 ICS43434 + MAX98357A，24x13mm，5V供电，6线Simplex）----------
-// 实拍 8P 引脚：VCC(5V) / GND / LRCLK(GPIO16) / BCLK(GPIO15) / DIN(GPIO7) / WS(GPIO4) / SCK(GPIO5) / SD(GPIO6)
-// 喇叭插座：PH1.25-2P（1.25mm 间距！）
-#define LINGSHU_AUDIO_6WIRE_SIMPLEX
+// ---------- 1. 音频模块（V5.4 全双工硬件 AEC：ES7210 + ES8311 + NS4150B 3W 10P 一体板）----------
+// 10P 逐针映射：MCK(GPIO16) / MBK(GPIO15) / WS(GPIO4) / DI(GPIO7) / DO(GPIO6) / EN*(GPIO5) / SDA(GPIO41) / SCL(GPIO42) / VCC(5V) / GND
+// 如需退回旧鹿小班 ICS43434+MAX98357A，注释下一行并取消 LINGSHU_AUDIO_6WIRE_SIMPLEX 注释即可
+#define LINGSHU_AUDIO_BOX_ES8311_ES7210
+// #define LINGSHU_AUDIO_6WIRE_SIMPLEX
 
-#ifdef LINGSHU_AUDIO_6WIRE_SIMPLEX
+#ifdef LINGSHU_AUDIO_BOX_ES8311_ES7210
+    #define AUDIO_INPUT_SAMPLE_RATE     24000
+    #define AUDIO_OUTPUT_SAMPLE_RATE    24000
+    #define AUDIO_INPUT_REFERENCE       true
+    #define AUDIO_I2S_GPIO_MCLK         GPIO_NUM_16
+    #define AUDIO_I2S_GPIO_BCLK         GPIO_NUM_15
+    #define AUDIO_I2S_GPIO_WS           GPIO_NUM_4
+    #define AUDIO_I2S_GPIO_DOUT         GPIO_NUM_7
+    #define AUDIO_I2S_GPIO_DIN          GPIO_NUM_6
+    #define AUDIO_CODEC_PA_PIN          GPIO_NUM_5
+    #define AUDIO_CODEC_I2C_SDA_PIN     GPIO_NUM_41
+    #define AUDIO_CODEC_I2C_SCL_PIN     GPIO_NUM_42
+    #define AUDIO_CODEC_ES8311_ADDR     ES8311_CODEC_DEFAULT_ADDR
+    #define AUDIO_CODEC_ES7210_ADDR     ES7210_CODEC_DEFAULT_ADDR
+#elif defined(LINGSHU_AUDIO_6WIRE_SIMPLEX)
     #define AUDIO_INPUT_SAMPLE_RATE     16000
     #define AUDIO_OUTPUT_SAMPLE_RATE    24000
     #define AUDIO_I2S_METHOD_SIMPLEX
@@ -25,7 +40,7 @@
     #define AUDIO_I2S_SPK_GPIO_BCLK     GPIO_NUM_15
     #define AUDIO_I2S_SPK_GPIO_LRCK     GPIO_NUM_16
 #else
-    // 默认：4线共用时钟全双工一体板（Duplex 模式输入输出采样率必须一致！）
+    // 备用：4线共用时钟一体板
     #define AUDIO_INPUT_SAMPLE_RATE     16000
     #define AUDIO_OUTPUT_SAMPLE_RATE    16000
     #define AUDIO_I2S_GPIO_WS           GPIO_NUM_4
@@ -84,7 +99,7 @@
 #define BOOT_BUTTON_GPIO            GPIO_NUM_0    // 开发板自带 BOOT 键
 #define MUTE_INTERRUPT_BUTTON_GPIO  GPIO_NUM_2    // 顶壳 7mm 物理静音/打断键（另一端接 GND）
 
-// ---------- 6. 本地灵枢边缘中枢上报地址（请改为运行边缘中枢电脑的局域网 IP）----------
+// ---------- 6. 本地灵枢边缘中枢上报地址（当前电脑局域网热点 IP）----------
 #ifndef LINGSHU_EDGE_HUB_RADAR_URL
 #define LINGSHU_EDGE_HUB_RADAR_URL  "http://192.168.1.100:8002/api/radar/event"
 #endif

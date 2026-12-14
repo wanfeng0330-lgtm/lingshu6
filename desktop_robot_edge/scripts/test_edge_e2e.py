@@ -45,14 +45,16 @@ def run_all_checks() -> None:
     wiring_md = (CAD_DIR / "V5_详细接线设计与防坑规范.md").read_text(encoding="utf-8")
     bom_md = (CAD_DIR / "V5终极封板_硬件清单接线与组装手册.md").read_text(encoding="utf-8")
 
-    # 锁定 6 线 Simplex 鹿小班音频 + PH1.25-2P + 全 17 主引脚 + 0 冲突引脚 + UDP 9002 待命唤醒
-    assert "#define LINGSHU_AUDIO_6WIRE_SIMPLEX" in hdr and "// #define LINGSHU_AUDIO_6WIRE_SIMPLEX" not in hdr
+    # 锁定全双工硬件 AEC (ES8311+ES7210+NS4150B) + 全 19 主引脚 + 0 冲突引脚 + UDP 9002 待命唤醒
+    assert "#define LINGSHU_AUDIO_BOX_ES8311_ES7210" in hdr and "// #define LINGSHU_AUDIO_BOX_ES8311_ES7210" not in hdr
     for p in (
         "GPIO_NUM_4", "GPIO_NUM_5", "GPIO_NUM_6", "GPIO_NUM_7", "GPIO_NUM_15", "GPIO_NUM_16",
+        "GPIO_NUM_41", "GPIO_NUM_42",
         "GPIO_NUM_10", "GPIO_NUM_11", "GPIO_NUM_12", "GPIO_NUM_13", "GPIO_NUM_14", "GPIO_NUM_21",
         "GPIO_NUM_17", "GPIO_NUM_18", "GPIO_NUM_8", "GPIO_NUM_9", "GPIO_NUM_2",
     ):
         assert p in hdr, f"config.h 缺少关键引脚 {p}"
+    assert "BoxAudioCodec" in board_cc and "InitializeCodecI2c" in board_cc
     for forbidden in ("GPIO_NUM_35", "GPIO_NUM_36", "GPIO_NUM_37", "GPIO_NUM_38", "GPIO_NUM_48", "GPIO_NUM_45", "GPIO_NUM_46"):
         assert forbidden not in hdr, f"config.h 误用了禁用/板载灯引脚 {forbidden}!"
 
