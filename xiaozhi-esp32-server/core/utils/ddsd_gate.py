@@ -58,7 +58,10 @@ async def get_cached_radar_hint() -> dict[str, Any]:
     if now - float(_RADAR_CACHE["ts"]) < 3.0:
         return _RADAR_CACHE["data"]
     try:
-        resp = await _get_http_client().get(f"{EDGE_HUB_URL}/api/vitals/latest", timeout=0.45)
+        resp = await _get_http_client().get(
+            f"{EDGE_HUB_URL}/api/vitals/latest", timeout=0.45,
+            headers={"Authorization": f"Bearer {token}"} if (token := os.getenv("LINGSHU_SERVICE_TOKEN")) else {},
+        )
         if resp.status_code == 200:
             radar = resp.json().get("radar") or {"online": False}
             _RADAR_CACHE["ts"] = now

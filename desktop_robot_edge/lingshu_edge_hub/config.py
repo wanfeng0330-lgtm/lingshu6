@@ -41,6 +41,13 @@ class EdgeConfig:
     edge_port: int = int(os.getenv("LINGSHU_EDGE_PORT", "8002"))
     core_api_url: str = os.getenv("LINGSHU_CORE_API_URL", "http://127.0.0.1:8000").rstrip("/")
     core_api_token: str = os.getenv("LINGSHU_CORE_API_TOKEN", "")
+    admin_token: str = os.getenv("LINGSHU_ADMIN_TOKEN", "")
+    device_token: str = os.getenv("LINGSHU_DEVICE_TOKEN", "")
+    service_token: str = os.getenv("LINGSHU_SERVICE_TOKEN", "")
+    cloud_memory_enabled: bool = _env_bool("LINGSHU_CLOUD_MEMORY_ENABLED", True)
+    workbench_armed: bool = _env_bool("LINGSHU_WORKBENCH_ARMED", False)
+    sos_notify_url: str = os.getenv("LINGSHU_SOS_NOTIFY_URL", "").strip()
+    sos_notify_token: str = os.getenv("LINGSHU_SOS_NOTIFY_TOKEN", "")
 
     xiaozhi_proactive_url: str = os.getenv(
         "XIAOZHI_PROACTIVE_URL", "http://127.0.0.1:8003/api/lingshu/speak"
@@ -52,6 +59,8 @@ class EdgeConfig:
     qring_mac: str = os.getenv("QRING_MAC_ADDRESS", "").strip()
     qring_poll_sec: int = int(os.getenv("QRING_POLL_INTERVAL_SEC", "1800"))
     qring_away_timeout_sec: int = int(os.getenv("QRING_AWAY_TIMEOUT_SEC", "3600"))
+    qring_vitals_max_age_sec: int = max(1, int(os.getenv("QRING_VITALS_MAX_AGE_SEC", "2100")))
+    qring_gateway_timeout_sec: int = max(1, int(os.getenv("QRING_GATEWAY_TIMEOUT_SEC", "2400")))
 
     # Windows Raw Input 纯电容触控守护（V5.3 已交由底座 ESP32-C3 独立微网关解码，本机默认关闭防电脑蓝牙冲突）
     qring_touch_enabled: bool = _env_bool("QRING_TOUCH_ENABLED", False)
@@ -60,6 +69,7 @@ class EdgeConfig:
     # 24GHz 雷达距离门与行为规则
     radar_wake_cm: int = int(os.getenv("RADAR_WAKE_DISTANCE_CM", "250"))
     radar_estop_cm: int = int(os.getenv("RADAR_ESTOP_DISTANCE_CM", "80"))
+    radar_max_age_sec: int = max(1, int(os.getenv("RADAR_MAX_AGE_SEC", "20")))
     sedentary_remind_min: int = int(os.getenv("SEDENTARY_REMIND_MIN", "60"))
 
     # 主动播报防骚扰冷却时间（秒）

@@ -42,7 +42,7 @@ from core.providers.tts.dto.dto import ContentType, TTSMessageDTO, SentenceType
 from config.logger import setup_logging, build_module_string, create_connection_logger
 from config.manage_api_client import DeviceNotFoundException, DeviceBindException, generate_and_save_chat_title
 from core.utils.prompt_manager import PromptManager
-from core.utils.voiceprint_provider import VoiceprintProvider
+from core.utils.voiceprint_provider import refresh_connection_voiceprint
 from core.utils.util import get_system_error_response
 from core.utils import textUtils
 from core.lingshu_proactive import device_registry as lingshu_device_registry
@@ -216,7 +216,7 @@ class ConnectionHandler:
             else:
                 self.client_ip = ws.remote_address[0]
             self.logger.bind(tag=TAG).info(
-                f"{self.client_ip} conn - Headers: {self.headers}"
+                f"{self.client_ip} conn - device-id: {self.headers.get('device-id', '')}"
             )
 
             self.device_id = self.headers.get("device-id", None)
@@ -775,20 +775,12 @@ class ConnectionHandler:
         return asr
 
     def _initialize_voiceprint(self):
-        """为当前连接初始化声纹识别"""
+        """为当前连接初始化声纹识别。"""
         try:
-            voiceprint_config = self.config.get("voiceprint", {})
-            if voiceprint_config:
-                voiceprint_provider = VoiceprintProvider(voiceprint_config)
-                if voiceprint_provider is not None and voiceprint_provider.enabled:
-                    self.voiceprint_provider = voiceprint_provider
-                    self.logger.bind(tag=TAG).info("声纹识别功能已在连接时动态启用")
-                else:
-                    self.logger.bind(tag=TAG).warning("声纹识别功能启用但配置不完整")
-            else:
-                self.logger.bind(tag=TAG).info("声纹识别功能未启用")
+            if refresh_connection_voiceprint(self):
+                self.logger.bind(tag=TAG).info("声纹识别功能已在连接时动态启用")
         except Exception as e:
-            self.logger.bind(tag=TAG).warning(f"声纹识别初始化失败: {str(e)}")
+            self.logger.bind(tag=TAG).warning(f"声纹识别初始化失败: {e}")
 
     async def _background_initialize(self):
         """在后台初始化配置和组件（完全不阻塞主循环）"""

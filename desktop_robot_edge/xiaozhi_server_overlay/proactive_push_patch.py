@@ -15,11 +15,34 @@ import logging
 import os
 import uuid
 from typing import Any
+from secrets import compare_digest
+from ipaddress import ip_address
 
 import httpx
 
 logger = logging.getLogger("xiaozhi.lingshu.proactive")
 EDGE_HUB_URL = os.getenv("LINGSHU_EDGE_HUB_URL", "http://127.0.0.1:8002").rstrip("/")
+
+
+def _voice_api_allowed(request: Any) -> bool:
+    try:
+        if request.remote and ip_address(request.remote).is_loopback:
+            return True
+    except ValueError:
+        pass
+    token = os.getenv("LINGSHU_SERVICE_TOKEN", "")
+    return bool(token) and compare_digest(
+        request.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()
+    )
+
+
+def _edge_headers() -> dict[str, str]:
+    token = os.getenv("LINGSHU_SERVICE_TOKEN", "")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _voice_id(device_id: str) -> str:
+    return device_id.lower() if len(device_id) == 17 and device_id.count(":") == 5 else device_id
 
 
 class OnlineDeviceRegistry:
@@ -31,20 +54,21 @@ class OnlineDeviceRegistry:
 
     def register(self, device_id: str | None, conn: Any) -> None:
         key = device_id or getattr(conn, "session_id", "unknown")
-        self._conns[key] = conn
+        self._conns[_voice_id(key)] = conn
         logger.info("灵枢桌面端已在线注册 | device_id=%s (在线数=%d)", key, len(self._conns))
 
     def unregister(self, device_id: str | None, conn: Any | None = None) -> None:
         key = device_id or (getattr(conn, "session_id", None) if conn else None)
         if not key:
             return
+        key = _voice_id(key)
         if conn is None or self._conns.get(key) is conn:
             self._conns.pop(key, None)
 
     def get(self, device_id: str | None = None) -> Any | None:
-        if device_id and device_id in self._conns:
-            return self._conns[device_id]
-        return next(iter(self._conns.values()), None)
+        if device_id:
+            return self._conns.get(_voice_id(device_id))
+        return next(iter(self._conns.values())) if len(self._conns) == 1 else None
 
     def list_devices(self) -> list[dict[str, Any]]:
         return [
@@ -84,7 +108,7 @@ async def report_utterance_async(
         files = None
         if wav_bytes and len(wav_bytes) > 44:
             files = {"file": ("utterance.wav", wav_bytes, "audio/wav")}
-        async with httpx.AsyncClient(timeout=4.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=4.0, trust_env=False, headers=_edge_headers()) as client:
             await client.post(f"{EDGE_HUB_URL}/api/utterances/ingest", data=data, files=files)
     except Exception as exc:
         logger.debug("上报用户语音片段给 8002 失败（忽略不影响对话）: %s", exc)
@@ -102,7 +126,7 @@ async def report_chat_event_async(
     if not clean:
         return
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_edge_headers()) as client:
             await client.post(
                 f"{EDGE_HUB_URL}/api/chat/event",
                 json={
@@ -117,90 +141,95 @@ async def report_chat_event_async(
         logger.debug("上报聊天消息给 8002 失败（忽略）: %s", exc)
 
 
-async def send_proactive_to_conn(conn: Any, text: str, halo_mode: str = "warm_white") -> dict[str, Any]:
-    """向在线 ESP32 ConnectionHandler 下发主动光环指令与 TTS 音频流。"""
+async def send_proactive_to_conn(
+    conn: Any, text: str, halo_mode: str = "warm_white", *, allow_text_only: bool = False,
+) -> dict[str, Any]:
+    """报告文本下发或 TTS 入队状态。"""
     ws = getattr(conn, "websocket", None)
+    tts = getattr(conn, "tts", None)
     if ws is None:
-        return {"ok": False, "error": "连接对象缺少 websocket 句柄"}
+        return {"ok": False, "delivery_status": "offline"}
+    ready = getattr(tts, "tts_text_queue", None) is not None
+    if not ready and not allow_text_only:
+        return {"ok": False, "delivery_status": "tts_unavailable"}
+    if getattr(conn, "client_is_speaking", False):
+        return {"ok": False, "delivery_status": "busy"}
 
-    halo_frame = {"type": "lingshu_halo", "mode": halo_mode}
-    emo = "shocked" if halo_mode == "red_flash" else ("happy" if halo_mode == "warm_white" else "neutral")
+    sid = uuid.uuid4().hex if ready else None
+    queued = False
+    if ready:
+        conn.sentence_id = sid
+        conn.client_is_speaking = True
+    emotion = "shocked" if halo_mode == "red_flash" else ("happy" if halo_mode == "warm_white" else "neutral")
     try:
-        await ws.send(json.dumps(halo_frame, ensure_ascii=False))
-        await ws.send(json.dumps({"type": "llm", "emotion": emo, "text": ""}, ensure_ascii=False))
-    except Exception as exc:
-        logger.warning("发送光环/表情帧异常（忽略继续播报）: %s", exc)
+        await ws.send(json.dumps({"type": "lingshu_halo", "mode": halo_mode}))
+        await ws.send(json.dumps({"type": "llm", "emotion": emotion, "text": ""}))
+        if not ready:
+            await ws.send(json.dumps({
+                "type": "stt", "text": text, "session_id": getattr(conn, "session_id", ""),
+            }, ensure_ascii=False))
+            return {"ok": True, "delivery_status": "text_only"}
+
+        from core.handle.sendAudioHandle import send_tts_message
+        from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
+
+        conn.client_abort = False
+        await send_tts_message(conn, "start")
+        tts.tts_text_queue.put(TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.FIRST, content_type=ContentType.ACTION))
+        tts.tts_text_queue.put(TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.MIDDLE, content_type=ContentType.TEXT, content_detail=text))
+        tts.tts_text_queue.put(TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.LAST, content_type=ContentType.ACTION))
+        queued = True
+    except Exception:
+        logger.exception("主动消息下发失败")
+        return {"ok": False, "delivery_status": "failed"}
+    finally:
+        if ready and not queued and conn.sentence_id == sid:
+            conn.client_is_speaking = False
 
     dialogue = getattr(conn, "dialogue", None)
     if dialogue is not None and hasattr(dialogue, "put"):
         try:
             from core.utils.dialogue import Message
             dialogue.put(Message(role="assistant", content=text))
-        except Exception as exc:
-            logger.warning("写入主动播报上下文失败（忽略）: %s", exc)
-
-    asyncio.create_task(report_chat_event_async("assistant", f"[主动播报] {text}", "灵枢智护", getattr(conn, "device_id", "")))
-
-    # 若 ESP32 刚刚被 UDP 从待命态唤醒建连，等待最多 4 秒让 ConnectionHandler 完成 TTS 组件初始化
-    tts = getattr(conn, "tts", None)
-    for _ in range(26):
-        if tts is not None and hasattr(tts, "tts_text_queue"):
-            break
-        await asyncio.sleep(0.15)
-        tts = getattr(conn, "tts", None)
-
-    if tts is not None and hasattr(tts, "tts_text_queue"):
-        from core.handle.sendAudioHandle import send_tts_message
-        from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
-
-        sid = str(uuid.uuid4().hex)
-        conn.sentence_id = sid
-        conn.client_abort = False
-        conn.client_is_speaking = True
-        await send_tts_message(conn, "start")
-        tts.tts_text_queue.put(
-            TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.FIRST, content_type=ContentType.ACTION)
-        )
-        tts.tts_text_queue.put(
-            TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.MIDDLE, content_type=ContentType.TEXT, content_detail=text)
-        )
-        tts.tts_text_queue.put(
-            TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.LAST, content_type=ContentType.ACTION)
-        )
-        return {"ok": True, "mode": "tts_dto_v098", "sentence_id": sid, "text": text, "halo_mode": halo_mode}
-
-    await ws.send(
-        json.dumps(
-            {"type": "tts", "state": "sentence_start", "text": text, "session_id": getattr(conn, "session_id", "")},
-            ensure_ascii=False,
-        )
-    )
-    return {"ok": True, "mode": "text_frame_fallback", "text": text, "halo_mode": halo_mode}
+        except Exception:
+            logger.warning("无法记录主动播报的对话上下文", exc_info=True)
+    asyncio.create_task(report_chat_event_async("assistant", f"[播报已排队] {text}", "灵枢智护", getattr(conn, "device_id", "")))
+    return {"ok": True, "delivery_status": "queued", "sentence_id": sid}
 
 
 async def handle_proactive_speak(request: Any) -> Any:
     from aiohttp import web
 
-    body = await request.json()
+    if not _voice_api_allowed(request):
+        raise web.HTTPForbidden()
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "请求体必须是 JSON 对象"}, status=400)
     device_id = body.get("device_id")
-    text = (body.get("text") or "").strip()
-    halo_mode = body.get("halo_mode", "warm_white")
-    if not text:
-        return web.json_response({"ok": False, "error": "text 不能为空"}, status=400)
-
+    text = body.get("text")
+    if not isinstance(device_id, str) or not device_id.strip() or not isinstance(text, str) or not text.strip():
+        return web.json_response({"ok": False, "error": "必须指定设备 ID 和播报内容"}, status=400)
     conn = device_registry.get(device_id)
     if conn is None:
-        return web.json_response(
-            {"ok": False, "error": f"目标设备不在线: {device_id}", "online_devices": device_registry.list_devices()},
-            status=503,
-        )
+        return web.json_response({"ok": False, "delivery_status": "offline"}, status=503)
 
-    res = await send_proactive_to_conn(conn, text=text, halo_mode=halo_mode)
-    return web.json_response(res, status=200 if res.get("ok") else 500)
+    result = await send_proactive_to_conn(
+        conn, text.strip(), body.get("halo_mode", "warm_white"), allow_text_only=body.get("allow_text_only") is True,
+    )
+    status = 202 if result["delivery_status"] == "queued" else 200 if result["ok"] else (
+        503 if result["delivery_status"] in ("offline", "tts_unavailable", "busy") else 502
+    )
+    return web.json_response(result, status=status)
 
 
 async def handle_list_devices(_request: Any) -> Any:
     from aiohttp import web
+
+    if not _voice_api_allowed(_request):
+        raise web.HTTPForbidden()
 
     devices = device_registry.list_devices()
     return web.json_response({"ok": True, "count": len(devices), "devices": devices})
@@ -208,6 +237,9 @@ async def handle_list_devices(_request: Any) -> Any:
 
 async def handle_set_voice(request: Any) -> Any:
     from aiohttp import web
+
+    if not _voice_api_allowed(request):
+        raise web.HTTPForbidden()
 
     body = await request.json()
     voice = (body.get("voice") or "").strip()
@@ -237,6 +269,9 @@ async def handle_set_voice(request: Any) -> Any:
 async def handle_hot_reload(request: Any) -> Any:
     """零重启热重载：实时生效 Prompt、LLM 大模型、TTS 声线、声纹阈值与最新记忆上下文！"""
     from aiohttp import web
+
+    if not _voice_api_allowed(request):
+        raise web.HTTPForbidden()
     from config.settings import load_config
     from core.utils import llm as llm_utils
     from core.utils.cache.manager import CacheType, cache_manager
@@ -311,14 +346,8 @@ async def handle_hot_reload(request: Any) -> Any:
                     conn.llm = new_llm_instance
                     if getattr(conn, "memory", None) is not None and hasattr(conn.memory, "set_llm"):
                         conn.memory.set_llm(new_llm_instance)
-                vp_prov = getattr(conn, "voiceprint_provider", None)
-                if vp_prov is not None:
-                    if hasattr(vp_prov, "reload_config"):
-                        vp_prov.reload_config(ws_server.config.get("voiceprint", {}))
-                    else:
-                        vp_prov.similarity_threshold = float(
-                            ws_server.config.get("voiceprint", {}).get("similarity_threshold", vp_prov.similarity_threshold)
-                        )
+                from core.utils.voiceprint_provider import refresh_connection_voiceprint
+                await asyncio.to_thread(refresh_connection_voiceprint, conn)
             # 仅刷新本地 8002 动态上下文（~8ms，不重新请求公网天气/IP定位防超时），并原地重建增强提示词！
             pm = getattr(conn, "prompt_manager", None)
             if pm is not None:

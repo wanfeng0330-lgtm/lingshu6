@@ -128,7 +128,7 @@ def run_all_checks() -> None:
             return False
 
         async def post(self, url, **kwargs):
-            return _FakeResp(200, {"ok": True, "url": url})
+            return _FakeResp(200, {"ok": True, "stopped": True, "delivery_status": "queued", "url": url})
 
         async def get(self, url, **kwargs):
             return _FakeResp(200, {"ok": True, "connected": True, "mode": "stay", "devices": []})
@@ -141,7 +141,7 @@ def run_all_checks() -> None:
                 patch.object(main_mod.httpx, "AsyncClient", _FakeAsyncClient),
                 patch.object(proactive_bridge.httpx, "AsyncClient", _FakeAsyncClient),
                 patch.object(proactive_bridge, "send_udp_wake_to_s3", return_value=True),
-                TestClient(main_mod.app) as client,
+                TestClient(main_mod.app, base_url="http://127.0.0.1:8002", client=("127.0.0.1", 50000)) as client,
             ):
                 assert client.get("/api/health").status_code == 200
                 assert client.get("/api/health").json()["version"] == "5.3.0"
@@ -171,7 +171,7 @@ def run_all_checks() -> None:
                     "source": "esp32_c3_gateway", "presence_state": "HOME", "heart_rate_bpm": 116, "spo2_pct": 88,
                 })
                 assert r_red.status_code == 200 and r_red.json()["rasc"]["level"] == "RED"
-                assert r_red.json()["proactive"]["halo_mode"] == "red_flash"
+                assert r_red.json()["rasc"]["recommended_halo"] == "red_flash"
                 assert client.post("/api/home/device", json={"device": "heating_belt", "action": "on", "temp_c": 43}).status_code == 409
 
                 # 6d. /api/console/speak_test 回归测试（校验 device_id 参数不再 500）
@@ -196,13 +196,30 @@ def run_all_checks() -> None:
                 assert hist["summary"]["spo2_avg"] == 98
                 assert hist["summary"]["total_steps"] == 800
 
-                # 6f. 雷达 65cm 防侵入急停 + 外出 GPS SOS + KB + Memory + Console Settings
-                r_int = client.post("/api/radar/event", json={
-                    "device_id": "lingshu-v5-livingroom-01", "presence": True,
-                    "target_state": "MOVING", "distance_cm": 65,
-                    "sedentary_minutes": 0, "cr5_workbench_active": True,
-                })
-                assert r_int.status_code == 200 and r_int.json()["rasc"]["code"] == "WORKBENCH_INTRUSION"
+                # 6f. 雷达 65cm 防侵入急停（工位由中枢显式启用）+ 外出 GPS SOS + KB + Memory + Console Settings
+                orig_armed = state_store.radar.cr5_workbench_active
+                state_store.radar.cr5_workbench_active = True
+                try:
+                    r_int = client.post("/api/radar/event", json={
+                        "device_id": "lingshu-v5-livingroom-01", "presence": True,
+                        "target_state": "MOVING", "distance_cm": 65,
+                        "sedentary_minutes": 0, "distance_valid": True, "sensor_ok": True,
+                    })
+                    assert r_int.status_code == 200 and r_int.json()["rasc"]["code"] == "WORKBENCH_INTRUSION"
+                finally:
+                    state_store.radar.cr5_workbench_active = orig_armed
+
+                # 6g. 局域网私有 IP 真机免 Token 上报兼容性回归（ESP32-S3 10.42.177.98 / ESP32-C3 10.42.177.3）
+                with TestClient(main_mod.app, base_url="http://10.42.177.142:8002", client=("10.42.177.98", 51234)) as s3_cli:
+                    assert s3_cli.post("/api/radar/event", json={
+                        "device_id": "lingshu-v5-livingroom-01", "presence": True,
+                        "target_state": "STATIONARY", "distance_cm": 120,
+                        "sedentary_minutes": 0, "distance_valid": True, "sensor_ok": True,
+                    }).status_code == 200
+                with TestClient(main_mod.app, base_url="http://10.42.177.142:8002", client=("10.42.177.3", 51235)) as c3_cli:
+                    assert c3_cli.post("/api/qring/ingest", json={
+                        "source": "esp32_c3_gateway", "presence_state": "HOME", "battery_pct": 88,
+                    }).status_code == 200
 
                 r_sos = client.post("/api/sos/outdoor", json={
                     "latitude": 39.99123, "longitude": 116.38215,

@@ -7,9 +7,25 @@ from typing import Optional, Dict
 from config.logger import setup_logging
 from core.utils.cache.manager import cache_manager
 from core.utils.cache.config import CacheType
+from core.utils.lingshu_link import hub_headers
 
 TAG = __name__
 logger = setup_logging()
+
+
+def refresh_connection_voiceprint(conn) -> bool:
+    config = conn.config.get("voiceprint") or {}
+    provider = conn.voiceprint_provider
+    if not config.get("url") or not config.get("speakers"):
+        conn.voiceprint_provider = None
+        return False
+
+    if provider is not None and provider.enabled and provider.original_url == config["url"]:
+        provider.reload_config(config)
+    else:
+        provider = VoiceprintProvider(config)
+    conn.voiceprint_provider = provider if provider.enabled else None
+    return conn.voiceprint_provider is not None
 
 
 class VoiceprintProvider:
@@ -128,10 +144,13 @@ class VoiceprintProvider:
             
             # 发送健康检查请求（本机回环绕过 Windows 系统代理）
             is_local = any(h in health_url for h in ("127.0.0.1", "localhost"))
+            auth = hub_headers(health_url)
             response = requests.get(
                 health_url,
                 timeout=3,
                 proxies={"http": None, "https": None} if is_local else None,
+                headers=auth,
+                allow_redirects=not auth,
             )
             
             if response.status_code == 200:
@@ -176,6 +195,8 @@ class VoiceprintProvider:
                 'Authorization': f'Bearer {self.api_key}',
                 'Accept': 'application/json'
             }
+            auth = hub_headers(self.api_url)
+            headers.update(auth)
             
             # 准备multipart/form-data数据
             data = aiohttp.FormData()
@@ -186,8 +207,8 @@ class VoiceprintProvider:
             
             # 网络请求（本机回环绕过系统代理）
             is_local = any(h in self.api_url for h in ("127.0.0.1", "localhost"))
-            async with aiohttp.ClientSession(timeout=timeout, trust_env=not is_local) as session:
-                async with session.post(self.api_url, headers=headers, data=data) as response:
+            async with aiohttp.ClientSession(timeout=timeout, trust_env=not (is_local or auth)) as session:
+                async with session.post(self.api_url, headers=headers, data=data, allow_redirects=not auth) as response:
                     
                     if response.status == 200:
                         result = await response.json()

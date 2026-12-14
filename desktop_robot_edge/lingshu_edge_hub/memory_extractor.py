@@ -21,6 +21,8 @@ import httpx
 import yaml
 
 from .event_bus import event_bus
+from .access import bearer_headers
+from .config import settings
 from .memory_bridge import memory_bridge
 
 logger = logging.getLogger("lingshu.edge.mem_extractor")
@@ -71,6 +73,8 @@ async def extract_and_store_memories(
     speaker_name: str = "",
     xiaozhi_http_base: str = "http://127.0.0.1:8003",
 ) -> list[dict[str, Any]]:
+    if not settings.cloud_memory_enabled:
+        return []
     text = (user_text or "").strip()
     if len(text) < 4 or SKIP_PATTERNS.match(text):
         return []
@@ -130,13 +134,16 @@ async def extract_and_store_memories(
             saved.append(rec)
             # 毫秒级 SSE 实时推给智控台前端！
             event_bus.publish("memory_added", rec)
-            logger.info("对话自动抽取长期记忆 [%s]: %s (%s)", rec["kind_label"], rec["content"], rec["action"])
+            logger.info("对话自动抽取长期记忆 [%s] (%s)", rec["kind_label"], rec["action"])
 
         # 若有新记忆入库，立即通知小智后端热刷新在线设备动态上下文！
         if saved:
             try:
                 async with httpx.AsyncClient(timeout=2.5, trust_env=False) as client:
-                    await client.post(f"{xiaozhi_http_base.rstrip('/')}/api/lingshu/hot_reload", json={"refresh_context_only": True})
+                    await client.post(
+                        f"{xiaozhi_http_base.rstrip('/')}/api/lingshu/hot_reload", json={"refresh_context_only": True},
+                        headers=bearer_headers(settings.service_token),
+                    )
             except Exception:
                 pass
         return saved

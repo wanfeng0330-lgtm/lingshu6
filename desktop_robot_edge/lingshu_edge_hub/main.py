@@ -10,34 +10,42 @@ import asyncio
 from collections import deque
 import logging
 import os
+from ipaddress import IPv4Address, ip_address
+from secrets import compare_digest
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .access import DEVICE_POST_PATHS, allows_edge_request, bearer_headers
 from .config import settings as edge_settings
 from .event_bus import event_bus
-from .health_history_store import health_history_store
+from .health_history_store import RING_TIMEZONE, health_history_store
 from .memory_bridge import KIND_LABELS, memory_bridge
 from .memory_extractor import extract_and_store_memories
 from .proactive_bridge import (
+    apply_rasc_state,
     handle_rasc_consequences,
     push_proactive_speech,
+    request_safety_stop,
+    retry_pending_manual_stop,
+    send_udp_wake_to_s3,
     set_esp32_s3_ip,
     start_lan_discovery_server,
-    trigger_core_robot_estop,
+    stop_confirmation_text,
 )
 from .qring_service import QRingMonitorService
 from .rag_kb import knowledge_base
-from .rasc_gate import check_action_allowed, evaluate_rasc
+from .rasc_gate import HEATING_MAX_C, HEATING_MIN_C, RascAssessment, check_action_allowed, evaluate_rasc
+from .ring_sos import RingSos, RingSosEvent
 from .ring_touch_service import QRingTouchDaemon
-from .state_store import state_store, utc_now_iso
+from .state_store import EdgeStateStore, RadarSnapshot, state_store, utc_now_iso
 from .utterance_store import utterance_store
 from .voice_config_manager import (
     DDSD_MODE_IDS,
@@ -78,10 +86,12 @@ def _list_local_music() -> list[dict[str, Any]]:
 
 
 async def _on_qring_arrive_home() -> None:
-    hr = state_store.qring.heart_rate_bpm
-    spo2 = state_store.qring.spo2_pct
+    assessment = evaluate_rasc(state_store.qring, state_store.radar)
+    if assessment.level == "RED" or state_store.manual_estop_latched or state_store.ring_sos_active:
+        return
+    hr, spo2 = state_store.qring.fresh_vitals()
     vital_tip = (
-        f"刚同步到您的指环数据，心率 {hr}、血氧 {spo2}%，都很平稳。"
+        f"刚同步到您的指环数据，心率 {hr}、血氧 {spo2}%。"
         if (hr is not None and spo2 is not None)
         else "正在同步您的指环数据。"
     )
@@ -93,16 +103,94 @@ async def _on_qring_arrive_home() -> None:
     )
 
 
-_last_sos_trigger_ts: float = 0.0
-_esp32_c3_gateway_ip: str = os.getenv("ESP32_C3_GATEWAY_IP", "10.42.177.3").strip()
+_esp32_c3_gateway_ip: str = os.getenv("ESP32_C3_GATEWAY_IP", "").strip()
+_received_gestures: dict[str, float] = {}
+_qring_archive_lock = asyncio.Lock()
 _ddsd_events: deque[dict[str, Any]] = deque(maxlen=30)
 _ddsd_ignored_total: int = 0
+_background_tasks: set[asyncio.Task[Any]] = set()
+_sos_notice: asyncio.Task[Any] | None = None
 
 
-async def _on_qring_vitals_updated(res: dict[str, Any]) -> None:
+def _start_background(coro) -> asyncio.Task[Any]:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def _queue_rasc(assessment: RascAssessment) -> None:
+    changed = apply_rasc_state(assessment)
+    if changed or assessment.requires_estop:
+        _start_background(handle_rasc_consequences(assessment, applied_transition=changed))
+
+
+async def _safety_watchdog() -> None:
+    while True:
+        if state_store.manual_estop_pending_reason is not None:
+            _start_background(retry_pending_manual_stop())
+        assessment = evaluate_rasc(state_store.qring, state_store.radar)
+        changed = assessment.code != state_store.rasc_code
+        _queue_rasc(assessment)
+        if changed:
+            event_bus.publish("rasc_upd", {"rasc": assessment.__dict__})
+        await asyncio.sleep(1)
+
+
+async def _send_ring_sos_notification(event: RingSosEvent) -> str:
+    if not edge_settings.sos_notify_url:
+        return "LOCAL_ONLY"
+    hr, spo2 = state_store.qring.fresh_vitals()
+    headers = {"Idempotency-Key": event.id}
+    if edge_settings.sos_notify_token:
+        headers["Authorization"] = f"Bearer {edge_settings.sos_notify_token}"
+    try:
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            response = await client.post(
+                edge_settings.sos_notify_url, headers=headers,
+                json={"event": "ring_sos", "id": event.id, "started_at": event.started_at, "note": event.note,
+                      "heart_rate_bpm": hr, "spo2_pct": spo2},
+            )
+        return "DISPATCHED" if 200 <= response.status_code < 300 else "FAILED"
+    except httpx.HTTPError:
+        return "FAILED"
+
+
+def _publish_ring_sos(snapshot: dict[str, Any]) -> None:
+    global _sos_notice
+    status = snapshot["status"]
+    state_store.ring_sos_active = status in ("PENDING", "SENDING")
+    state_store.halo_mode = state_store.alert_halo(state_store.rasc_halo_mode)
+    event_bus.publish("ring_sos", snapshot)
+    if _sos_notice is not None and not _sos_notice.done():
+        _sos_notice.cancel()
+    messages = {
+        "PENDING": "收到指环求助。如果是误触，请在十秒内说取消，或在指环上下滑。",
+        "CANCELLED": "已取消本次指环求助。",
+        "LOCAL_ONLY": "指环求助已在本地记录，未向家属发送通知。",
+        "DISPATCHED": "通知服务已接收本次指环求助。",
+        "FAILED": "指环求助通知发送失败，请使用其他方式联系家属。",
+    }
+    if status in messages:
+        halo = "red_flash" if status != "CANCELLED" else state_store.halo_mode
+        if status == "PENDING":
+            send_udp_wake_to_s3(halo, "shocked", "收到指环求助")
+        _sos_notice = _start_background(push_proactive_speech(
+            event_type=f"ring_sos_{status.lower()}", text=messages[status],
+            halo_mode=halo, bypass_cooldown=True,
+        ))
+
+
+ring_sos = RingSos(_publish_ring_sos, _send_ring_sos_notification)
+demo_ring_sos = RingSos(lambda snapshot: event_bus.publish("demo_sos", snapshot))
+demo_state = EdgeStateStore()
+demo_state.radar = RadarSnapshot()
+demo_state.home_devices["heating_belt"]["online"] = True
+
+
+async def _on_qring_vitals_updated(_res: dict[str, Any]) -> None:
     rasc = evaluate_rasc(state_store.qring, state_store.radar)
-    if res.get("heart_rate_bpm") is not None or res.get("spo2_pct") is not None:
-        await handle_rasc_consequences(rasc)
+    _queue_rasc(rasc)
     event_bus.publish(
         "rasc_upd",
         {
@@ -125,20 +213,17 @@ async def _on_ring_touch_gesture(gesture: str, count: int) -> None:
         await ring_touch_sos_trigger(
             RingSosTriggerIn(mode="capacitive_triple_tap", therapy_active=False, tap_count=3, note="后台指环纯电容三击报警")
         )
-    elif gesture == "SWIPE_UP":
-        belt = state_store.home_devices["heating_belt"]
-        belt["temp_c"] = min(50, int(belt["temp_c"]) + 1)
-        event_bus.publish("ring_touch", {"gesture": gesture, "count": 0, "msg": f"💍 指环上滑：热敷目标温度调高至 {belt['temp_c']}℃"})
-        event_bus.publish("rasc_upd", {"rasc": evaluate_rasc(state_store.qring, state_store.radar).__dict__})
-    elif gesture == "SWIPE_DOWN":
-        if state_store.halo_mode == "red_flash":
-            event_bus.publish("ring_touch", {"gesture": gesture, "count": 0, "msg": "💍 指环下滑：隔空取消误触报警！"})
-            await cancel_pending_sos(reason="指环纯电容下滑确认取消误触")
-        else:
-            belt = state_store.home_devices["heating_belt"]
-            belt["temp_c"] = max(35, int(belt["temp_c"]) - 1)
-            event_bus.publish("ring_touch", {"gesture": gesture, "count": 0, "msg": f"💍 指环下滑：热敷目标温度调低至 {belt['temp_c']}℃"})
-            event_bus.publish("rasc_upd", {"rasc": evaluate_rasc(state_store.qring, state_store.radar).__dict__})
+    elif gesture in ("SWIPE_UP", "SWIPE_DOWN"):
+        if gesture == "SWIPE_DOWN" and ring_sos.cancel():
+            return
+        delta = 1 if gesture == "SWIPE_UP" else -1
+        temp = min(HEATING_MAX_C, max(HEATING_MIN_C, state_store.home_devices["heating_belt"]["temp_c"] + delta))
+        try:
+            await control_home_device(HomeDeviceActionIn(device="heating_belt", action="set_temp", temp_c=temp))
+            msg = f"指环调节热敷目标温度至 {temp}℃"
+        except HTTPException as exc:
+            msg = f"指环调温未执行：{exc.detail}"
+        event_bus.publish("ring_touch", {"gesture": gesture, "count": 0, "msg": msg})
     elif gesture == "TAP":
         event_bus.publish("ring_touch", {"gesture": gesture, "count": count, "msg": f"💍 感应到指环触控点击 ({count}/3，5.5秒内连点3下报警)"})
 
@@ -152,20 +237,33 @@ ring_touch_daemon = QRingTouchDaemon(on_gesture=_on_ring_touch_gesture)
 
 def _set_c3_gateway_ip(ip: str) -> None:
     global _esp32_c3_gateway_ip
-    if ip and ip != "127.0.0.1":
-        _esp32_c3_gateway_ip = ip
+    try:
+        peer = IPv4Address(ip)
+    except ValueError:
+        return
+    if not peer.is_loopback:
+        _esp32_c3_gateway_ip = str(peer)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    udp_transport = await start_lan_discovery_server(on_c3_ip=_set_c3_gateway_ip)
+    udp_transport = await start_lan_discovery_server()
     qring_service.start()
     ring_touch_daemon.start(asyncio.get_running_loop())
-    yield
-    ring_touch_daemon.stop()
-    await qring_service.stop()
-    if udp_transport is not None:
-        udp_transport.close()
+    watchdog = asyncio.create_task(_safety_watchdog())
+    try:
+        yield
+    finally:
+        ring_touch_daemon.stop()
+        await qring_service.stop()
+        await ring_sos.close()
+        await demo_ring_sos.close()
+        tasks = [watchdog, *_background_tasks]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if udp_transport is not None:
+            udp_transport.close()
 
 
 app = FastAPI(
@@ -175,13 +273,30 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+@app.middleware("http")
+async def require_lan_access(request: Request, call_next):
+    path = request.url.path
+    # 理疗端接口已有独立的 Bearer 校验。
+    if request.method == "POST" and path in ("/api/safety/workbench", "/api/safety/reset"):
+        return await call_next(request)
+    peer = request.client.host if request.client else ""
+    # 默认未配置 LINGSHU_DEVICE_TOKEN 时，放行局域网私有 IP 的硬件传感器上报（保持手机热点 UDP 免重烧体验）
+    if not edge_settings.device_token and request.method == "POST" and path in DEVICE_POST_PATHS:
+        try:
+            if ip_address(peer).is_private or ip_address(peer).is_loopback:
+                return await call_next(request)
+        except ValueError:
+            pass
+    if not allows_edge_request(
+        peer=peer, path=path, method=request.method,
+        host=request.headers.get("host", ""), origin=request.headers.get("origin", ""),
+        fetch_site=request.headers.get("sec-fetch-site", ""),
+        authorization=request.headers.get("authorization", ""),
+        admin_token=edge_settings.admin_token, device_token=edge_settings.device_token,
+        service_token=edge_settings.service_token,
+    ):
+        return JSONResponse({"detail": "此接口需要本机访问或相应的局域网凭据"}, status_code=403)
+    return await call_next(request)
 
 
 def _xiaozhi_http_base() -> str:
@@ -192,7 +307,9 @@ async def _trigger_xiaozhi_hot_reload(refresh_context_only: bool = False) -> dic
     url = f"{_xiaozhi_http_base()}/api/lingshu/hot_reload"
     try:
         async with httpx.AsyncClient(timeout=4.0, trust_env=False) as client:
-            r = await client.post(url, json={"refresh_context_only": refresh_context_only})
+            r = await client.post(
+                url, json={"refresh_context_only": refresh_context_only}, headers=bearer_headers(edge_settings.service_token),
+            )
             if r.status_code == 200:
                 return {"reloaded": True, **r.json()}
             return {"reloaded": False, "status": r.status_code, "detail": r.text[:200]}
@@ -205,11 +322,17 @@ async def _trigger_xiaozhi_hot_reload(refresh_context_only: bool = False) -> dic
 # ==============================================================================
 class RadarEventIn(BaseModel):
     device_id: str = "lingshu-v5-livingroom-01"
+    voice_device_id: str = Field(default="", max_length=80)
     presence: bool
     target_state: str = Field(default="STATIONARY")
     distance_cm: int = Field(ge=0, le=1200)
     sedentary_minutes: int = Field(default=0, ge=0)
-    cr5_workbench_active: bool = False
+    distance_valid: bool | None = None
+    sensor_ok: bool = True
+
+
+class WorkbenchIn(BaseModel):
+    active: bool
 
 
 class VitalsSimulateIn(BaseModel):
@@ -222,7 +345,7 @@ class VitalsSimulateIn(BaseModel):
 class HomeDeviceActionIn(BaseModel):
     device: str
     action: str
-    temp_c: int | None = Field(default=None, ge=35, le=50)
+    temp_c: int | None = Field(default=None, ge=HEATING_MIN_C, le=HEATING_MAX_C)
 
 
 class HomeDeviceOnlineIn(BaseModel):
@@ -232,11 +355,19 @@ class HomeDeviceOnlineIn(BaseModel):
 
 class QRingIngestIn(BaseModel):
     source: str = Field(default="esp32_c3_gateway")
-    presence_state: str = Field(default="HOME")
+    presence_state: Literal["HOME", "AWAY", "UNKNOWN"] = "HOME"
     rssi: int | None = None
     heart_rate_bpm: int | None = Field(default=None, ge=30, le=220)
     spo2_pct: int | None = Field(default=None, ge=60, le=100)
     battery_pct: int | None = Field(default=None, ge=0, le=100)
+    measurement_attempted: bool = False
+    heart_rate_attempted: bool | None = None
+    spo2_attempted: bool | None = None
+    ble_connected: bool | None = None
+    gateway_boot_id: int | None = Field(default=None, ge=0, le=0xFFFFFFFF)
+    wifi_epoch: int | None = Field(default=None, ge=1, le=0xFFFFFFFF)
+    heart_rate_epoch: int | None = Field(default=None, ge=1, le=0xFFFFFFFF)
+    spo2_epoch: int | None = Field(default=None, ge=1, le=0xFFFFFFFF)
 
 
 class OutdoorSosIn(BaseModel):
@@ -251,6 +382,7 @@ class OutdoorSosIn(BaseModel):
 class RingSosTriggerIn(BaseModel):
     mode: str = Field(default="gesture_0202")
     therapy_active: bool = False
+    simulated: bool = False
     tap_count: int = 1
     note: str = ""
 
@@ -274,6 +406,11 @@ class PromptProfileIn(BaseModel):
     language_style: str | None = None
     character_intro: str | None = None
     safety_rules: str | None = None
+
+
+class VoiceSettingsIn(BaseModel):
+    voice_query: str | None = None
+    ddsd_mode: str | None = None
 
 
 class ConsoleSettingsIn(BaseModel):
@@ -369,7 +506,9 @@ async def health() -> dict[str, Any]:
         "voiceprint_ready": voiceprint_engine.ready,
         "voiceprint_speakers": len(voiceprint_engine.speakers),
         "utterances_count": len(utterance_store.utterances),
-        "qring_connected": state_store.qring.connected,
+        "qring_connected": state_store.qring.connected and (
+            state_store.qring.source != "esp32_c3_gateway" or state_store.qring.gateway_online()
+        ),
         "qring_battery_pct": state_store.qring.battery_pct,
         "qring_touch_active": ring_touch_daemon.active,
     }
@@ -389,6 +528,7 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
     q = state_store.qring
     r = state_store.radar
     rasc = evaluate_rasc(q, r)
+    hr, spo2 = q.fresh_vitals()
     cs = get_console_settings()
     presence_cn = {"HOME": "在家", "AWAY": "外出", "UNKNOWN": "待同步"}.get(q.presence_state, q.presence_state)
     rasc_cn = {"GREEN": "绿色安全正常", "YELLOW": "黄色轻度预警", "RED": "红色安全预警"}.get(rasc.level, rasc.level)
@@ -429,8 +569,8 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
         "当前未接硬件/不在线的功能(绝对不要主动推荐或询问用户要不要用)": "、".join(offline_caps),
         "指环连接状态": ring_conn_cn,
         "指环归家状态": presence_cn,
-        "实时心率": f"{q.heart_rate_bpm} 次/分" if q.heart_rate_bpm is not None else no_vital_hint,
-        "实时血氧": f"{q.spo2_pct}%" if q.spo2_pct is not None else no_vital_hint,
+        "实时心率": f"{hr} 次/分" if hr is not None else no_vital_hint,
+        "实时血氧": f"{spo2}%" if spo2 is not None else no_vital_hint,
         "安全状态": f"{rasc_cn}（{rasc.summary}）",
         "当前语音声线": cs["active_voice_info"]["name"],
         "智能防插嘴(旁白拒识)": {"off": "已关闭", "standard": "标准模式(已开启)", "strict": "严格模式(已开启)"}.get(
@@ -523,7 +663,7 @@ async def ingest_chat_event(evt: ChatEventIn) -> dict[str, Any]:
     )
     if msg:
         event_bus.publish("chat", msg)
-    if evt.role == "user" and evt.trigger_memory:
+    if evt.role == "user" and evt.trigger_memory and edge_settings.cloud_memory_enabled:
         asyncio.create_task(
             extract_and_store_memories(
                 user_text=evt.text,
@@ -837,7 +977,9 @@ async def console_get_settings() -> dict[str, Any]:
     online_devices: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-            r = await client.get(f"{_xiaozhi_http_base()}/api/lingshu/devices")
+            r = await client.get(
+                f"{_xiaozhi_http_base()}/api/lingshu/devices", headers=bearer_headers(edge_settings.service_token),
+            )
             if r.status_code == 200:
                 online_devices = r.json().get("devices", [])
     except Exception:
@@ -849,6 +991,9 @@ async def console_get_settings() -> dict[str, Any]:
         "online_devices": online_devices,
         "rasc": rasc.__dict__,
         "snapshot": state_store.snapshot(),
+        "ring_sos": ring_sos.snapshot(),
+        "demo_sos": demo_ring_sos.snapshot(),
+        "demo": _demo_snapshot(),
         "kb_summary": {"docs": len(knowledge_base.doc_stats), "chunks": len(knowledge_base.chunks)},
         "voiceprint_summary": {"ready": voiceprint_engine.ready, "count": len(voiceprint_engine.speakers)},
         "utterances_count": len(utterance_store.utterances),
@@ -914,6 +1059,13 @@ async def console_speak_test(req: SpeakTestIn) -> dict[str, Any]:
         bypass_cooldown=True,
     )
     return {"ok": True, "proactive": rec.__dict__}
+
+
+@app.post("/api/voice/settings", tags=["小智联调"])
+async def update_voice_tool_settings(req: VoiceSettingsIn) -> dict[str, Any]:
+    return await console_update_settings(
+        ConsoleSettingsIn(voice_query=req.voice_query, ddsd_mode=req.ddsd_mode, skip_push=True)
+    )
 
 
 @app.post("/api/console/voice_preview", tags=["智控台"])
@@ -1029,85 +1181,172 @@ async def ingest_radar_event(evt: RadarEventIn, request: Request) -> dict[str, A
         set_esp32_s3_ip(request.client.host)
     was_present = state_store.radar.presence
     state_store.radar.device_id = evt.device_id
+    state_store.radar.voice_device_id = evt.voice_device_id
     state_store.radar.online = True
     state_store.radar.presence = evt.presence
     state_store.radar.target_state = evt.target_state
     state_store.radar.distance_cm = evt.distance_cm
     state_store.radar.sedentary_minutes = evt.sedentary_minutes
-    state_store.radar.cr5_workbench_active = evt.cr5_workbench_active
+    state_store.radar.distance_valid = evt.distance_cm > 0 and (
+        evt.distance_valid is True or (evt.distance_valid is None and evt.distance_cm != 999)
+    )
+    state_store.radar.sensor_ok = evt.sensor_ok
+    state_store.radar.received_at = time.monotonic()
     state_store.radar.updated_at = utc_now_iso()
 
     rasc = evaluate_rasc(state_store.qring, state_store.radar)
-    consequences = await handle_rasc_consequences(rasc)
+    _queue_rasc(rasc)
 
     welcome_rec = None
     if (not was_present) and evt.presence and state_store.qring.presence_state == "HOME" and rasc.level == "GREEN":
-        await _on_qring_arrive_home()
-        welcome_rec = state_store.proactive_history[-1].__dict__ if state_store.proactive_history else None
+        _start_background(_on_qring_arrive_home())
+        welcome_rec = True
 
     event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
     return {
         "accepted": True,
-        "should_wake_screen": evt.presence and evt.distance_cm <= 250,
-        "recommended_halo": rasc.recommended_halo,
+        "should_wake_screen": evt.presence and evt.distance_cm <= edge_settings.radar_wake_cm,
+        "recommended_halo": state_store.halo_mode,
+        "estop_distance_cm": edge_settings.radar_estop_cm,
         "welcome_triggered": welcome_rec,
-        **consequences,
+        "rasc": rasc.__dict__,
+        "estop_pending": rasc.requires_estop and not state_store.auto_estop_confirmed,
+        "estop": state_store.estop_result if rasc.requires_estop else None,
     }
 
 
 class QRingGestureIn(BaseModel):
-    gesture: str
+    gesture: Literal["TAP", "TRIPLE_TAP_SOS", "SWIPE_UP", "SWIPE_DOWN"]
     count: int = 0
     source: str = Field(default="esp32_c3_gateway")
+    event_id: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 @app.post("/api/qring/gesture", tags=["感知与安全"])
 async def ingest_qring_gesture(payload: QRingGestureIn) -> dict[str, Any]:
     """接收 ESP32-C3 独立微网关上报的指环纯电容触控手势（彻底不经过电脑鼠标/蓝牙）。"""
-    await _on_ring_touch_gesture(payload.gesture, payload.count)
-    return {"accepted": True, "gesture": payload.gesture, "count": payload.count, "source": payload.source}
+    event_id = payload.event_id
+    if event_id:
+        now = time.monotonic()
+        expired = [key for key, until in _received_gestures.items() if until <= now]
+        for key in expired:
+            del _received_gestures[key]
+        if event_id in _received_gestures:
+            if _received_gestures[event_id] == float("inf"):
+                raise HTTPException(status_code=503, detail="手势正在处理，请重试")
+            return {"accepted": True, "duplicate": True, "event_id": event_id}
+        if len(_received_gestures) >= 4096:
+            raise HTTPException(status_code=503, detail="手势接收窗口已满")
+        _received_gestures[event_id] = float("inf")
+    try:
+        await _on_ring_touch_gesture(payload.gesture, payload.count)
+    except BaseException:
+        if event_id:
+            _received_gestures.pop(event_id, None)
+        raise
+    if event_id:
+        _received_gestures[event_id] = time.monotonic() + 600
+    return {"accepted": True, "gesture": payload.gesture, "count": payload.count, "source": payload.source, "event_id": event_id}
+
+
+async def _archive_qring_reading(payload: QRingIngestIn, sampled_at: datetime) -> None:
+    try:
+        async with _qring_archive_lock:
+            await asyncio.to_thread(
+                health_history_store.record_live_point,
+                hr_bpm=payload.heart_rate_bpm, spo2_pct=payload.spo2_pct, source=payload.source,
+                date_str=sampled_at.date().isoformat(), slot_idx=sampled_at.hour * 2 + sampled_at.minute // 30,
+            )
+    except Exception:
+        logging.exception("无法归档指环读数")
+        return
+    event_bus.publish("health_history_upd", {"date": None})
+
+
+def _accept_gateway_report(payload: QRingIngestIn) -> None:
+    ring = state_store.qring
+    boot, epoch = payload.gateway_boot_id, payload.wifi_epoch
+    if (boot is None) != (epoch is None):
+        raise HTTPException(status_code=422, detail="网关启动标识和 Wi-Fi 批次必须同时提供")
+    if boot is None:
+        # 兼容旧固件，但已启用批次校验的连接不能被无标识的迟到包覆盖。
+        if ring.gateway_boot_id is not None:
+            raise HTTPException(status_code=409, detail="缺少当前网关连接批次")
+        if payload.heart_rate_epoch is not None or payload.spo2_epoch is not None:
+            raise HTTPException(status_code=422, detail="采样批次缺少对应的网关批次")
+    else:
+        if boot in state_store.retired_gateway_boot_ids or (
+            boot == ring.gateway_boot_id and ring.wifi_epoch is not None and epoch < ring.wifi_epoch
+        ):
+            raise HTTPException(status_code=409, detail="网关上报来自已结束的连接")
+        # 非本轮读数不能进入实时状态、红警替换或历史归档。
+        if payload.heart_rate_bpm is not None and payload.heart_rate_epoch != epoch:
+            payload.heart_rate_bpm = None
+            payload.heart_rate_attempted = True
+        if payload.spo2_pct is not None and payload.spo2_epoch != epoch:
+            payload.spo2_pct = None
+            payload.spo2_attempted = True
+
+    now = time.monotonic()
+    changed = (boot, epoch) != (ring.gateway_boot_id, ring.wifi_epoch)
+    if ring.source == payload.source and (changed or not ring.gateway_online(now=now)):
+        ring.gateway_reconnected_at = now
+        state_store.home_devices["heating_belt"]["on"] = False
+    if ring.gateway_boot_id is not None and boot != ring.gateway_boot_id:
+        state_store.retired_gateway_boot_ids.append(ring.gateway_boot_id)
+    ring.gateway_boot_id = boot
+    ring.wifi_epoch = epoch
+    ring.gateway_seen_at = now
+    ring.gateway_ble_connected = payload.ble_connected
 
 
 @app.post("/api/qring/ingest", tags=["感知与安全"])
 async def ingest_qring_data(payload: QRingIngestIn, request: Request) -> dict[str, Any]:
-    global _esp32_c3_gateway_ip
-    if payload.source == "esp32_c3_gateway" and request.client and request.client.host:
-        _esp32_c3_gateway_ip = request.client.host
+    if payload.source == "simulated":
+        raise HTTPException(status_code=422, detail="模拟体征请使用演练接口")
+    if payload.source == "esp32_c3_gateway":
+        _accept_gateway_report(payload)
+        if request.client and request.client.host:
+            _set_c3_gateway_ip(request.client.host)
     prev_state = state_store.qring.presence_state
+    source_changed = state_store.qring.source != payload.source
     state_store.qring.source = payload.source
     state_store.qring.presence_state = payload.presence_state
-    state_store.qring.connected = payload.presence_state == "HOME"
+    state_store.qring.connected = payload.ble_connected if payload.ble_connected is not None else payload.presence_state == "HOME"
     if payload.rssi is not None:
         state_store.qring.rssi = payload.rssi
-    if payload.heart_rate_bpm is not None:
-        state_store.qring.heart_rate_bpm = payload.heart_rate_bpm
-    if payload.spo2_pct is not None:
-        state_store.qring.spo2_pct = payload.spo2_pct
+    if payload.presence_state == "HOME":
+        reset_vitals = source_changed or prev_state != "HOME"
+        hr_attempted = payload.heart_rate_attempted
+        spo2_attempted = payload.spo2_attempted
+        if hr_attempted is None:
+            hr_attempted = payload.measurement_attempted
+        if spo2_attempted is None:
+            spo2_attempted = payload.measurement_attempted
+        state_store.qring.update_vitals(
+            payload.heart_rate_bpm, payload.spo2_pct,
+            clear_missing=reset_vitals or hr_attempted,
+            clear_missing_spo2=reset_vitals or spo2_attempted,
+        )
+    else:
+        state_store.qring.update_vitals(None, None, clear_missing=True)
     if payload.battery_pct is not None:
         state_store.qring.battery_pct = payload.battery_pct
     state_store.qring.updated_at = utc_now_iso()
-
-    # 将每次实时/30分钟巡检到的真实心率、血氧自动归档到当日对应半小时时段（仿 QRing App 时间轴）
-    if payload.source != "simulated" and (payload.heart_rate_bpm is not None or payload.spo2_pct is not None):
-        health_history_store.record_live_point(
-            hr_bpm=payload.heart_rate_bpm,
-            spo2_pct=payload.spo2_pct,
-            source=payload.source,
-        )
-        event_bus.publish("health_history_upd", {"date": None})
-
     rasc = evaluate_rasc(state_store.qring, state_store.radar)
-    consequences = await handle_rasc_consequences(rasc)
+    _queue_rasc(rasc)
 
-    welcome_triggered = False
-    if (
-        payload.source == "esp32_c3_gateway"
-        and prev_state == "AWAY"
-        and payload.presence_state == "HOME"
-        and rasc.level == "GREEN"
-    ):
-        await _on_qring_arrive_home()
-        welcome_triggered = True
+    if payload.presence_state == "HOME" and (payload.heart_rate_bpm is not None or payload.spo2_pct is not None):
+        _start_background(_archive_qring_reading(payload, datetime.now(RING_TIMEZONE)))
+
+    if payload.presence_state != "HOME" or payload.source != "esp32_c3_gateway":
+        state_store.qring_arrival_pending = False
+    elif prev_state == "AWAY":
+        state_store.qring_arrival_pending = True
+    welcome_triggered = state_store.qring_arrival_pending and rasc.level == "GREEN"
+    if welcome_triggered:
+        state_store.qring_arrival_pending = False
+        _start_background(_on_qring_arrive_home())
 
     event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
     return {
@@ -1115,19 +1354,20 @@ async def ingest_qring_data(payload: QRingIngestIn, request: Request) -> dict[st
         "prev_presence": prev_state,
         "curr_presence": payload.presence_state,
         "welcome_triggered": welcome_triggered,
-        **consequences,
+        "rasc": rasc.__dict__,
+        "estop_pending": rasc.requires_estop and not state_store.auto_estop_confirmed,
+        "estop": state_store.estop_result if rasc.requires_estop else None,
     }
 
 
 @app.post("/api/sos/outdoor", tags=["安全联动"])
 async def outdoor_mobile_sos(sos: OutdoorSosIn) -> dict[str, Any]:
-    if sos.heart_rate_bpm is not None:
-        state_store.qring.heart_rate_bpm = sos.heart_rate_bpm
-    if sos.spo2_pct is not None:
-        state_store.qring.spo2_pct = sos.spo2_pct
+    state_store.qring.update_vitals(None, None, clear_missing=True)
     state_store.qring.source = "flutter_mobile_app"
     state_store.qring.presence_state = "AWAY"
+    state_store.qring.connected = False
     state_store.qring.updated_at = utc_now_iso()
+    _queue_rasc(evaluate_rasc(state_store.qring, state_store.radar))
 
     loc_txt = sos.address_hint or (
         f"经纬度 {sos.latitude:.5f}, {sos.longitude:.5f}"
@@ -1146,14 +1386,12 @@ async def outdoor_mobile_sos(sos: OutdoorSosIn) -> dict[str, Any]:
 @app.post("/api/qring/history_sync", tags=["感知与安全"])
 async def ingest_qring_history_sync(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """接收 ESP32-C3 从指环 Flash 拉取的 24h 离线缓存（心率/血氧/计步/睡眠/硬件30分钟自动开关）。"""
-    global _esp32_c3_gateway_ip
-    if request.client and request.client.host and request.client.host != "127.0.0.1":
-        _esp32_c3_gateway_ip = request.client.host
-    summary = health_history_store.ingest_cache_sync(payload)
-    if summary.get("latest_spo2") and state_store.qring.spo2_pct is None:
-        state_store.qring.spo2_pct = int(summary["latest_spo2"])
-    if summary.get("latest_hr") and state_store.qring.heart_rate_bpm is None:
-        state_store.qring.heart_rate_bpm = int(summary["latest_hr"])
+    try:
+        summary = await asyncio.to_thread(health_history_store.ingest_cache_sync, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if request.client and request.client.host:
+        _set_c3_gateway_ip(request.client.host)
     event_bus.publish("health_history_upd", summary)
     event_bus.publish("rasc_upd", {"rasc": evaluate_rasc(state_store.qring, state_store.radar).__dict__})
     return {"accepted": True, **summary}
@@ -1167,13 +1405,12 @@ async def get_qring_history(date: str | None = Query(default=None)) -> dict[str,
     if _esp32_c3_gateway_ip:
         try:
             async with httpx.AsyncClient(timeout=2.5, trust_env=False) as client:
-                r = await client.get(f"http://{_esp32_c3_gateway_ip}/status")
+                r = await client.get(f"http://{_esp32_c3_gateway_ip}/status", headers=bearer_headers(edge_settings.device_token))
                 if r.status_code == 200:
                     c3_live.update(r.json())
+                c3_live["reachable"] = r.status_code == 200
         except Exception:
             c3_live["reachable"] = False
-        else:
-            c3_live["reachable"] = True
     data["c3_gateway"] = c3_live
     return data
 
@@ -1185,7 +1422,7 @@ async def trigger_qring_cache_sync() -> dict[str, Any]:
         return {"ok": False, "error": "尚未检测到 ESP32-C3 微网关 IP"}
     try:
         async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
-            r = await client.get(f"http://{_esp32_c3_gateway_ip}/sync_cache")
+            r = await client.get(f"http://{_esp32_c3_gateway_ip}/sync_cache", headers=bearer_headers(edge_settings.device_token))
             return {"ok": r.status_code == 200, "gateway_ip": _esp32_c3_gateway_ip, **(r.json() if r.status_code == 200 else {})}
     except Exception as exc:
         return {"ok": False, "error": f"连接 ESP32-C3 ({_esp32_c3_gateway_ip}) 失败: {exc!r}"}
@@ -1209,8 +1446,10 @@ async def set_qring_ble_mode(req: BleModeIn) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="mode 仅支持 stay / burst / release")
     try:
         async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
-            r = await client.get(url)
-            res = r.json() if r.status_code == 200 else {"ok": False}
+            r = await client.get(url, headers=bearer_headers(edge_settings.device_token))
+            res = r.json() if r.status_code == 200 else {"ok": False, "status": r.status_code}
+        if not res.get("ok"):
+            return {"mode": m, "gateway_ip": _esp32_c3_gateway_ip, **res}
         if m in ("stay", "burst"):
             health_history_store.set_meta("c3_mode", m)
         event_bus.publish("health_history_upd", {"mode": m})
@@ -1225,7 +1464,11 @@ async def qring_measure_now(measure_spo2: bool = Query(default=True)) -> dict[st
     if not edge_settings.qring_enabled and _esp32_c3_gateway_ip:
         try:
             async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
-                r = await client.get(f"http://{_esp32_c3_gateway_ip}/measure")
+                r = await client.get(
+                    f"http://{_esp32_c3_gateway_ip}/measure",
+                    params={"measure_spo2": "true" if measure_spo2 else "false"},
+                    headers=bearer_headers(edge_settings.device_token),
+                )
                 data = r.json() if r.status_code == 200 else {"ok": False, "status": r.status_code}
             return {
                 "ok": bool(data.get("ok")),
@@ -1244,43 +1487,35 @@ async def qring_measure_now(measure_spo2: bool = Query(default=True)) -> dict[st
 
 @app.post("/api/sos/ring_trigger", tags=["安全联动"])
 async def ring_touch_sos_trigger(req: RingSosTriggerIn) -> dict[str, Any]:
-    global _last_sos_trigger_ts
-    now_m = time.monotonic()
-    # 防止后台守护与独立弹窗演示台同时触发造成 3 秒内双播报
-    if req.mode == "capacitive_triple_tap" and (now_m - _last_sos_trigger_ts) < 3.0:
-        return {"action": "DEDUP_SKIPPED", "countdown_sec": 10}
-    _last_sos_trigger_ts = now_m
-
-    if req.therapy_active or req.mode == "accel_triple_tap":
-        state_store.home_devices["heating_belt"]["on"] = False
-        estop_res = await trigger_core_robot_estop(f"指环手势/连击触发理疗硬急停 ({req.mode})")
-        rec = await push_proactive_speech(
-            event_type="ring_therapy_estop",
-            text="收到指环急停指令！已立刻暂停越疆机械臂和热敷，请问是力道重了还是身体不舒服？",
-            halo_mode="red_flash",
-            bypass_cooldown=True,
-        )
-        return {"action": "IMMEDIATE_ESTOP", "countdown_sec": 0, "estop": estop_res, "proactive": rec.__dict__}
-
-    rec = await push_proactive_speech(
-        event_type="ring_sos_pending",
-        text="收到您的指环求助信号！如果是不小心碰到了，请说取消或在指环上下滑取消；10 秒后将自动通知家人并发送实时心率血氧！",
-        halo_mode="red_flash",
-        bypass_cooldown=True,
-    )
-    return {"action": "PENDING_10S_CONFIRM", "countdown_sec": 10, "proactive": rec.__dict__}
+    if req.simulated:
+        if req.therapy_active or req.mode == "accel_triple_tap":
+            return {"action": "SIMULATED_ESTOP", "countdown_sec": 0}
+        started = demo_ring_sos.start(req.note, True)
+        return {"action": "PENDING_10S_CONFIRM" if started else "DEDUP_SKIPPED", **demo_ring_sos.snapshot()}
+    if req.therapy_active or req.mode == "accel_triple_tap" or (
+        state_store.radar.cr5_workbench_active
+    ):
+        result = await manual_safety_estop(f"指环手势触发理疗急停 ({req.mode})")
+        return {"action": "IMMEDIATE_ESTOP", "countdown_sec": 0, **result}
+    started = ring_sos.start(req.note, False)
+    return {"action": "PENDING_10S_CONFIRM" if started else "DEDUP_SKIPPED", **ring_sos.snapshot()}
 
 
 @app.post("/api/sos/cancel", tags=["安全联动"])
-async def cancel_pending_sos(reason: str = "老人语音或按键确认误触取消") -> dict[str, Any]:
-    state_store.halo_mode = "warm_white"
-    rec = await push_proactive_speech(
-        event_type="ring_sos_cancelled",
-        text="好的，已为您取消本次指环求助提醒，有需要随时叫我。",
-        halo_mode="warm_white",
-        bypass_cooldown=True,
-    )
-    return {"cancelled": True, "reason": reason, "proactive": rec.__dict__}
+async def cancel_pending_sos(reason: str = "老人语音或按键确认误触取消", sos_id: str | None = None) -> dict[str, Any]:
+    session = demo_ring_sos if sos_id and sos_id == demo_ring_sos.snapshot().get("id") else ring_sos
+    return {"cancelled": session.cancel(sos_id), "reason": reason, "sos": session.snapshot()}
+
+
+@app.post("/api/sos/confirm", tags=["安全联动"])
+async def confirm_pending_sos(sos_id: str | None = None) -> dict[str, Any]:
+    session = demo_ring_sos if sos_id and sos_id == demo_ring_sos.snapshot().get("id") else ring_sos
+    return {"confirmed": session.confirm(sos_id), "sos": session.snapshot()}
+
+
+@app.get("/api/sos/ring_status", tags=["安全联动"])
+async def get_ring_sos_status(simulated: bool = False) -> dict[str, Any]:
+    return (demo_ring_sos if simulated else ring_sos).snapshot()
 
 
 @app.post("/api/home/device_online", tags=["居家干预"])
@@ -1301,82 +1536,132 @@ async def control_home_device(req: HomeDeviceActionIn) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"未知居家外设: {req.device}")
 
     dev_obj = state_store.home_devices[req.device]
-    if not dev_obj.get("online", False):
+    is_belt = req.device == "heating_belt"
+    if not dev_obj.get("online", False) and not (is_belt and req.action == "off"):
         raise HTTPException(status_code=503, detail=f"{dev_obj['name']} 当前未接入硬件（不在线），暂无法操作")
 
     rasc = evaluate_rasc(state_store.qring, state_store.radar)
-    if req.device == "heating_belt" and req.action == "on":
-        allowed, msg = check_action_allowed("heating_belt_on", rasc)
-        if not allowed:
-            raise HTTPException(status_code=409, detail=msg)
-        state_store.home_devices["heating_belt"]["on"] = True
-        if req.temp_c is not None:
-            state_store.home_devices["heating_belt"]["temp_c"] = req.temp_c
-    elif req.device == "heating_belt" and req.action == "off":
+    if not rasc.allow_heating_belt:
         state_store.home_devices["heating_belt"]["on"] = False
-    elif req.device == "diffuser":
+    if is_belt:
+        _apply_belt_action(req, dev_obj, rasc, locked=state_store.manual_estop_latched or state_store.estop_in_progress)
+    elif req.device == "diffuser" and req.action in ("on", "off"):
         state_store.home_devices["diffuser"]["on"] = req.action == "on"
     elif req.device == "pillbox" and req.action == "mark_taken":
         state_store.home_devices["pillbox"]["taken_evening"] = True
+    else:
+        raise HTTPException(status_code=422, detail="该外设不支持此操作")
 
-    return {"ok": True, "device": state_store.home_devices[req.device], "rasc_level": rasc.level}
+    event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
+    return {"ok": True, "device": dev_obj, "rasc_level": rasc.level}
+
+
+def _apply_belt_action(req: HomeDeviceActionIn, belt: dict[str, Any], rasc: RascAssessment, *, locked: bool = False) -> None:
+    if req.action == "off":
+        belt["on"] = False
+        return
+    if req.action not in ("on", "set_temp"):
+        raise HTTPException(status_code=422, detail="热敷腰带不支持此操作")
+    if locked:
+        raise HTTPException(status_code=409, detail="急停仍有效，热敷控制已锁止")
+    allowed, msg = check_action_allowed(f"heating_belt_{req.action}", rasc)
+    if not allowed:
+        raise HTTPException(status_code=409, detail=msg)
+    if req.action == "set_temp" and req.temp_c is None:
+        raise HTTPException(status_code=422, detail="调温需要提供目标温度")
+    if req.action == "on":
+        belt["on"] = True
+    if req.temp_c is not None:
+        belt["temp_c"] = req.temp_c
+
+
+def _require_core_control(request: Request) -> None:
+    token = edge_settings.core_api_token
+    expected = f"Bearer {token}".encode("utf-8")
+    provided = request.headers.get("authorization", "").encode("utf-8")
+    if not token or not compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="理疗端鉴权失败")
+
+
+@app.post("/api/safety/workbench", tags=["安全联动"])
+async def set_workbench_state(req: WorkbenchIn, request: Request) -> dict[str, Any]:
+    _require_core_control(request)
+    if req.active and state_store.qring.source == "simulated":
+        state_store.qring.update_vitals(None, None, clear_missing=True)
+    state_store.radar.cr5_workbench_active = req.active
+    assessment = evaluate_rasc(state_store.qring, state_store.radar)
+    _queue_rasc(assessment)
+    event_bus.publish("rasc_upd", {"rasc": assessment.__dict__})
+    return {"active": req.active, "rasc": assessment.__dict__}
+
+
+@app.post("/api/safety/reset", tags=["安全联动"])
+async def reset_safety_stop(request: Request) -> dict[str, Any]:
+    _require_core_control(request)
+    assessment = evaluate_rasc(state_store.qring, state_store.radar)
+    if assessment.level == "RED" or state_store.estop_in_progress or state_store.manual_estop_pending_reason is not None:
+        raise HTTPException(status_code=409, detail="危险状态或急停尚在处理，不能解除锁止")
+    state_store.manual_estop_latched = False
+    apply_rasc_state(assessment)
+    event_bus.publish("rasc_upd", {"rasc": assessment.__dict__})
+    return {"reset": True, "rasc": assessment.__dict__}
 
 
 @app.post("/api/safety/estop", tags=["安全联动"])
 async def manual_safety_estop(reason: str = "桌面机器人/语音触发紧急急停") -> dict[str, Any]:
-    state_store.home_devices["heating_belt"]["on"] = False
-    estop_res = await trigger_core_robot_estop(reason)
-    rec = await push_proactive_speech(
+    send_udp_wake_to_s3("red_flash", "shocked", "收到急停请求")
+    estop_res = await request_safety_stop(reason, manual=True)
+    _start_background(push_proactive_speech(
         event_type="intrusion_estop",
-        text="已立刻为您执行紧急停止，热敷与理疗设备已全部断开。",
+        text=stop_confirmation_text(estop_res),
         halo_mode="red_flash",
         bypass_cooldown=True,
-    )
-    return {"estop": estop_res, "proactive": rec.__dict__}
+    ))
+    return {"estop": estop_res, "heating_control": "locked"}
 
 
 @app.post("/api/simulate/vitals", tags=["模拟联调"])
 async def simulate_vitals(sim: VitalsSimulateIn) -> dict[str, Any]:
-    state_store.qring.connected = True
-    state_store.qring.presence_state = sim.presence_state
-    state_store.qring.heart_rate_bpm = sim.heart_rate_bpm
-    state_store.qring.spo2_pct = sim.spo2_pct
-    state_store.qring.battery_pct = sim.battery_pct
-    state_store.qring.source = "simulated"
-    state_store.qring.updated_at = utc_now_iso()
+    if state_store.radar.cr5_workbench_active:
+        raise HTTPException(status_code=409, detail="理疗工位启用期间不能注入模拟体征")
+    qring = demo_state.qring
+    qring.connected = sim.presence_state == "HOME"
+    qring.presence_state = sim.presence_state
+    qring.update_vitals(sim.heart_rate_bpm, sim.spo2_pct)
+    qring.battery_pct = sim.battery_pct
+    qring.source = "simulated"
+    qring.updated_at = utc_now_iso()
+    return _demo_snapshot()
 
-    rasc = evaluate_rasc(state_store.qring, state_store.radar)
-    res = await handle_rasc_consequences(rasc)
-    event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
-    return res
+
+def _demo_snapshot() -> dict[str, Any]:
+    rasc = evaluate_rasc(demo_state.qring, demo_state.radar)
+    belt = demo_state.home_devices["heating_belt"]
+    if not rasc.allow_heating_belt:
+        belt["on"] = False
+    hr, spo2 = demo_state.qring.fresh_vitals()
+    return {
+        "rasc": rasc.__dict__, "simulated": True, "heating_belt": belt.copy(),
+        "heart_rate_bpm": hr, "spo2_pct": spo2,
+    }
+
+
+@app.post("/api/simulate/heating", tags=["模拟联调"])
+async def simulate_heating(req: HomeDeviceActionIn) -> dict[str, Any]:
+    if req.device != "heating_belt":
+        raise HTTPException(status_code=422, detail="此演练仅支持热敷腰带")
+    assessment = evaluate_rasc(demo_state.qring, demo_state.radar)
+    belt = demo_state.home_devices["heating_belt"]
+    if not assessment.allow_heating_belt:
+        belt["on"] = False
+    _apply_belt_action(req, belt, assessment)
+    return _demo_snapshot()
 
 
 @app.post("/api/simulate/arrival", tags=["模拟联调"])
-async def simulate_arrival(heart_rate_bpm: int = 74, spo2_pct: int = 98, distance_cm: int = 210) -> dict[str, Any]:
-    state_store.qring.presence_state = "HOME"
-    state_store.qring.heart_rate_bpm = heart_rate_bpm
-    state_store.qring.spo2_pct = spo2_pct
-    state_store.qring.battery_pct = 88
-    state_store.qring.source = "simulated"
-    state_store.qring.updated_at = utc_now_iso()
-
-    state_store.radar.online = True
-    state_store.radar.presence = True
-    state_store.radar.target_state = "MOVING"
-    state_store.radar.distance_cm = distance_cm
-    state_store.radar.sedentary_minutes = 0
-    state_store.radar.cr5_workbench_active = False
-    state_store.radar.updated_at = utc_now_iso()
-
-    rec = await push_proactive_speech(
-        event_type="welcome_home",
-        text=f"欢迎回家！外面辛苦啦，指环显示您现在心率 {heart_rate_bpm}、血氧 {spo2_pct}%，状态很好，要不要喝口温水歇一会儿？",
-        halo_mode="warm_white",
-        bypass_cooldown=True,
-    )
-    event_bus.publish("rasc_upd", {"rasc": evaluate_rasc(state_store.qring, state_store.radar).__dict__})
-    return {
-        "event": "arrival_home_welcome",
-        "proactive": rec.__dict__,
-        "context_preview": (await xiaozhi_context_provider())["data"],
-    }
+async def simulate_arrival(
+    heart_rate_bpm: int = Query(default=74, ge=30, le=220),
+    spo2_pct: int = Query(default=98, ge=60, le=100),
+) -> dict[str, Any]:
+    result = await simulate_vitals(VitalsSimulateIn(heart_rate_bpm=heart_rate_bpm, spo2_pct=spo2_pct, battery_pct=88))
+    return {"event": "arrival_home_welcome", **result}

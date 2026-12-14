@@ -196,7 +196,7 @@
         <div style="font-size:16px;font-weight:800;">🚨 收到指环纯电容三击紧急呼救！</div>
         <div id="sos-banner-text" style="font-size:13px;opacity:0.95;margin-top:3px;">正在唤醒小灵播报求助提醒...</div>
       </div>
-      <button class="btn btn-sm" style="background:#fff;color:#b91c1c;font-weight:700;" onclick="simAction('/api/sos/cancel');document.getElementById('sos-banner').style.display='none';">✅ 误触取消报警</button>
+      <button id="sos-cancel-btn" class="btn btn-sm" style="display:none;background:#fff;color:#b91c1c;font-weight:700;" onclick="cancelRingSos()">误触取消求助</button>
     </div>
 
     <!-- 1. OVERVIEW + LIVE CHAT -->
@@ -267,8 +267,11 @@
             <button class="btn btn-outline btn-sm" onclick="simVitals(76, 98)">💚 绿灯正常</button>
             <button class="btn btn-danger btn-sm" onclick="simVitals(132, 91)">🚨 红灯拦截(HR=132)</button>
             <button class="btn btn-danger btn-sm" onclick="simRingSos()">💍 指环三击报警</button>
-            <button class="btn btn-outline btn-sm" onclick="simAction('/api/sos/cancel')">✅ 取消报警</button>
+            <button class="btn btn-outline btn-sm" onclick="cancelRingSos(true)">取消演练求助</button>
+            <button class="btn btn-outline btn-sm" onclick="simHeating('on')">演练热敷 42℃</button>
+            <button class="btn btn-outline btn-sm" onclick="simHeating('off')">关闭演练热敷</button>
           </div>
+          <div id="demo-status" role="status" style="margin-bottom:12px;color:var(--muted);"></div>
           <div id="devices-list"></div>
         </div>
       </div>
@@ -587,6 +590,10 @@
 
 <script>
 let state = { settings: null, snapshot: null, rasc: null };
+let ringSos = {status: 'IDLE'};
+let ringSosDeadline = 0;
+let demoSos = {status: 'IDLE'};
+let demoSosDeadline = 0;
 let selectedTags = [];
 let allTagOptions = [];
 let recentUtterances = [];
@@ -678,39 +685,90 @@ function initSSE() {
   es.addEventListener('health_history_upd', () => {
     loadQringHistory(currentQringDate);
   });
+  es.addEventListener('ring_sos', (e) => updateRingSos(JSON.parse(e.data)));
+  es.addEventListener('demo_sos', (e) => updateDemoSos(JSON.parse(e.data)));
   es.addEventListener('proactive_alert', (e) => {
     const ev = JSON.parse(e.data);
-    const b = document.getElementById('sos-banner');
-    if (ev.halo_mode === 'red_flash') {
-      if (b) {
-        document.getElementById('sos-banner-text').textContent = `${ev.text}（${ev.delivered ? 'ESP32-S3 已语音播报' : '已触发唤醒'}）`;
-        b.style.display = 'flex';
-      }
-      toast('🚨 ' + ev.text);
-    } else if (ev.event_type === 'ring_sos_cancelled') {
-      if (b) b.style.display = 'none';
-      toast('✅ ' + ev.text);
-    }
+    if (ev.halo_mode === 'red_flash' && !ev.event_type.startsWith('ring_sos_')) toast('🚨 ' + ev.text);
   });
+}
+
+function updateRingSos(sos) {
+  const samePending = sos.id === ringSos.id && sos.status === 'PENDING' && ringSos.status === 'PENDING';
+  if (!samePending) ringSosDeadline = Date.now() + (sos.countdown_sec || 0) * 1000;
+  ringSos = sos;
+  renderSafetyBanner();
+}
+
+function updateDemoSos(sos) {
+  const samePending = sos.id === demoSos.id && sos.status === 'PENDING' && demoSos.status === 'PENDING';
+  if (!samePending) demoSosDeadline = Date.now() + (sos.countdown_sec || 0) * 1000;
+  demoSos = sos;
+  renderDemo();
+}
+
+function renderDemo() {
+  const reading = state.demo;
+  const values = reading?.heart_rate_bpm == null ? '待输入体征'
+    : `心率 ${reading.heart_rate_bpm} · 血氧 ${reading.spo2_pct}% · ${reading.rasc.level}`;
+  const remaining = Math.max(0, Math.ceil((demoSosDeadline - Date.now()) / 1000));
+  const sos = {PENDING: `求助倒计时 ${remaining} 秒`, SENDING: '正在处理演练求助',
+    LOCAL_ONLY: '演练求助完成', CANCELLED: '演练求助已取消', INTERRUPTED: '演练求助已中断'};
+  document.getElementById('demo-status').textContent =
+    ['本地演练', values, reading?.heating_belt?.on ? '热敷开启' : '热敷关闭', sos[demoSos.status]]
+      .filter(Boolean).join(' · ');
+}
+
+function renderSafetyBanner() {
+  const estop = state.snapshot?.estop;
+  const safetyAlert = state.rasc?.level === 'RED' || state.snapshot?.manual_estop_latched;
+  const remaining = Math.max(0, Math.ceil((ringSosDeadline - Date.now()) / 1000));
+  const messages = {
+    PENDING: `指环求助倒计时 ${remaining} 秒`,
+    SENDING: '正在提交指环求助',
+    LOCAL_ONLY: '指环求助仅在本地记录',
+    DISPATCHED: '通知服务已接收指环求助',
+    FAILED: '指环求助通知发送失败',
+    INTERRUPTED: '指环求助因服务停止中断'
+  };
+  const texts = [];
+  if (safetyAlert) {
+    texts.push(state.rasc?.level === 'RED' ? state.rasc.summary : '手动急停已锁止热敷控制');
+    if (state.rasc?.requires_estop || state.snapshot?.manual_estop_latched) {
+      const confirmed = state.snapshot?.manual_estop_latched
+        ? !state.snapshot.manual_estop_pending
+        : state.snapshot?.auto_estop_confirmed;
+      texts.push(confirmed ? '理疗端已确认停止' : '机械臂停止尚未确认');
+    }
+  }
+  if (messages[ringSos.status]) {
+    texts.push((ringSos.simulated ? '演示 · ' : '') + messages[ringSos.status]);
+  }
+  document.getElementById('sos-banner-text').textContent = texts.join(' · ');
+  document.getElementById('sos-banner').style.display = texts.length ? 'flex' : 'none';
+  document.getElementById('sos-cancel-btn').style.display = ringSos.status === 'PENDING' && remaining > 0 ? 'inline-flex' : 'none';
 }
 
 // ==================== OVERVIEW & CHAT ====================
 async function refreshOverview() {
   const d = await api('/api/console/settings');
   state = d;
+  updateRingSos(d.ring_sos || {status: 'IDLE'});
+  updateDemoSos(d.demo_sos || {status: 'IDLE'});
   const q = d.snapshot.qring;
+  const vitals = q.vitals_current || q;
   const r = d.snapshot.radar;
   const rasc = d.rasc;
 
   const batTxt = q.battery_pct != null ? `电量 ${q.battery_pct}%` : '电量 --';
   const touchTxt = q.source === 'esp32_c3_gateway'
-    ? 'C3纯电容触控'
+    ? `${q.gateway_online ? 'C3 在线' : 'C3 未上报'} · ${q.connected ? '蓝牙已连接' : '蓝牙未连接'} · ${{HOME: '在家', AWAY: '外出', UNKNOWN: '位置待确认'}[q.presence_state] || '位置待确认'}`
     : (d.qring_runtime?.touch_daemon_active ? 'PC触控监听中' : '触控待命');
   const srcMap = { esp32_c3_gateway: 'ESP32-C3微网关', winrt_ble_live: '真机直连', ble_live: '蓝牙直连', simulated: '模拟演练', uninitialized: '待同步' };
-  document.getElementById('kpi-hr').innerHTML = `${q.heart_rate_bpm ?? '--'} <span style="font-size:14px;font-weight:500;">bpm</span>`;
-  document.getElementById('kpi-spo2').textContent = `血氧 ${q.spo2_pct ?? '--'}% · ${batTxt} · ${srcMap[q.source] || q.source} · ${touchTxt}`;
+  document.getElementById('kpi-hr').innerHTML = `${vitals.heart_rate_bpm ?? '--'} <span style="font-size:14px;font-weight:500;">bpm</span>`;
+  document.getElementById('kpi-spo2').textContent = `血氧 ${vitals.spo2_pct ?? '--'}% · ${batTxt} · ${srcMap[q.source] || q.source} · ${touchTxt}`;
   document.getElementById('kpi-radar').innerHTML = r.online
-    ? `${r.presence ? r.distance_cm : '--'} <span style="font-size:14px;font-weight:500;">cm</span>`
+    ? `${r.presence && r.distance_valid ? r.distance_cm : '--'} <span style="font-size:14px;font-weight:500;">cm</span>`
     : `<span style="font-size:18px;color:var(--muted);">未接硬件</span>`;
   document.getElementById('kpi-sedentary').textContent = r.online
     ? `${r.presence ? '有人 (' + r.target_state + ')' : '无人'} · 连续静坐 ${r.sedentary_minutes} 分钟`
@@ -756,7 +814,7 @@ async function refreshOverview() {
     : '<span style="font-size:11px;color:#94a3b8;font-weight:600;margin-left:6px;">○ 未接硬件(模型已屏蔽)</span>';
   document.getElementById('devices-list').innerHTML = `
     <div class="list-item">
-      <div><b>🔥 ${hd.heating_belt.name}</b>${badge(hd.heating_belt.online)}<div style="font-size:12px;color:var(--muted);">${hd.heating_belt.online ? (hd.heating_belt.on ? '已开启 ' + hd.heating_belt.temp_c + '℃' : '待机关闭') : '未接入，小智不会主动询问'}</div></div>
+      <div><b>🔥 ${hd.heating_belt.name}</b><div style="font-size:12px;color:var(--muted);">${hd.heating_belt.online ? (hd.heating_belt.on ? '演练已开启 ' + hd.heating_belt.temp_c + '℃' : '演练待机') : '实体腰带未接入'}</div></div>
       <div class="row">
         <button class="btn btn-outline btn-sm" onclick="toggleDeviceOnline('heating_belt', ${!hd.heating_belt.online})">${hd.heating_belt.online ? '断开' : '演练上线'}</button>
         ${hd.heating_belt.online ? `<button class="btn btn-primary btn-sm" onclick="toggleDevice('heating_belt','on',42)">开启 42℃</button><button class="btn btn-outline btn-sm" onclick="toggleDevice('heating_belt','off')">关闭</button>` : ''}
@@ -1318,7 +1376,10 @@ async function sendSpeakTest() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, halo_mode })
   });
-  toast(res.proactive.delivered_to_xiaozhi ? '已推送到 ESP32 喇叭播报！' : '已记录播报（ESP32 当前未唤醒建连）');
+  const statuses = {queued: '语音已排队，等待设备播报', text_only: '仅下发文字，语音未就绪',
+    offline: '目标设备离线', tts_unavailable: '语音尚未就绪', busy: '目标设备正在播报',
+    unconfirmed: '语音服务未确认接收'};
+  toast(statuses[res.proactive.delivery_status] || '播报未下发');
 }
 
 async function toggleDeviceOnline(device, online) {
@@ -1334,28 +1395,53 @@ async function toggleDeviceOnline(device, online) {
 
 async function toggleDevice(device, action, temp_c = null) {
   try {
-    await api('/api/home/device', {
+    const result = await api('/api/home/device', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ device, action, temp_c })
     });
-    toast('外设控制成功'); refreshOverview();
+    toast(result.device?.mode === 'simulated' ? '已更新热敷演示状态' : '外设控制成功'); refreshOverview();
   } catch (e) { toast('🛡️ RASC 拦截: ' + e.message); }
 }
 
 async function simVitals(hr, spo2) {
-  await api('/api/simulate/vitals', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ heart_rate_bpm: hr, spo2_pct: spo2, presence_state: 'HOME' })
-  });
-  toast(`已模拟体征 HR=${hr} / SpO2=${spo2}%`); refreshOverview();
+  try {
+    state.demo = await api('/api/simulate/vitals', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ heart_rate_bpm: hr, spo2_pct: spo2, presence_state: 'HOME' })
+    });
+    toast(`已模拟体征 HR=${hr} / SpO2=${spo2}%`);
+    renderDemo();
+  } catch (e) { toast('模拟未执行：' + e.message); }
 }
 
 async function simRingSos() {
-  await api('/api/sos/ring_trigger', {
+  const result = await api('/api/sos/ring_trigger', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'gesture_0202', therapy_active: false, tap_count: 3 })
+    body: JSON.stringify({ mode: 'gesture_0202', simulated: true, tap_count: 3 })
   });
-  toast('已触发指环三击 10 秒求助播报！'); refreshOverview();
+  updateDemoSos(result);
+  toast(result.action === 'DEDUP_SKIPPED' ? '已有求助正在处理' : '已启动本地指环求助演示');
+}
+
+async function cancelRingSos(simulated = false) {
+  const active = simulated ? demoSos : ringSos;
+  if (active.status !== 'PENDING') {
+    toast('当前没有可以取消的指环求助');
+    return;
+  }
+  const result = await api('/api/sos/cancel?sos_id=' + encodeURIComponent(active.id), {method: 'POST'});
+  (simulated ? updateDemoSos : updateRingSos)(result.sos);
+  toast(result.cancelled ? '已取消本次指环求助' : '本次求助已无法取消');
+}
+
+async function simHeating(action) {
+  try {
+    state.demo = await api('/api/simulate/heating', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({device: 'heating_belt', action})
+    });
+    renderDemo();
+  } catch (e) { toast('演练热敷未执行：' + e.message); }
 }
 
 async function simAction(url) {
@@ -1370,7 +1456,7 @@ async function measureRingNow() {
     const d = await api('/api/qring/measure_now?measure_spo2=true', { method: 'POST' });
     if (d.ok) {
       const r = d.result || {};
-      const tip = r.heart_rate_bpm
+      const tip = r.queued ? 'C3 已接收测量请求，体征将随下一次采样更新。' : r.heart_rate_bpm
         ? `✅ 真机测量完成：心率 ${r.heart_rate_bpm} bpm · 血氧 ${r.spo2_pct ?? '--'}% · 电量 ${r.battery_pct ?? '--'}%`
         : `✅ 指环真机在线（电量 ${r.battery_pct ?? '--'}%），未检测到手指佩戴或需贴紧重测`;
       toast(tip);
@@ -1766,6 +1852,8 @@ async function refreshAll() {
 initSSE();
 refreshAll();
 setInterval(refreshOverview, 8000);
+setInterval(renderSafetyBanner, 1000);
+setInterval(renderDemo, 1000);
 </script>
 </body>
 </html>

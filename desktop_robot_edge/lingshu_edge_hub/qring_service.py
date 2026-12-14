@@ -181,6 +181,7 @@ class QRingMonitorService:
                     logger.info("QRing 超时未见，状态切换为离家 (AWAY)")
                     state_store.qring.presence_state = "AWAY"
                     state_store.qring.connected = False
+                    state_store.qring.update_vitals(None, None, clear_missing=True)
                     state_store.qring.updated_at = utc_now_iso()
                     if self._on_vitals_updated:
                         await self._on_vitals_updated({"event": "away"})
@@ -210,11 +211,13 @@ class QRingMonitorService:
             state_store.qring.battery_pct = int(res["battery_pct"])
 
         if not keep_simulated_vitals:
-            state_store.qring.source = res.get("source", "winrt_ble_live")
-            if res.get("heart_rate_bpm") is not None:
-                state_store.qring.heart_rate_bpm = int(res["heart_rate_bpm"])
-            if res.get("spo2_pct") is not None:
-                state_store.qring.spo2_pct = int(res["spo2_pct"])
+            source = res.get("source", "winrt_ble_live")
+            source_changed = state_store.qring.source != source
+            state_store.qring.source = source
+            state_store.qring.update_vitals(
+                res.get("heart_rate_bpm"), res.get("spo2_pct"),
+                clear_missing=(prev_state != "HOME" or source_changed),
+            )
 
         state_store.qring.updated_at = utc_now_iso()
 

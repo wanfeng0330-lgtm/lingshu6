@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -17,17 +18,19 @@ from pathlib import Path
 from typing import Any, Iterator
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-DB_PATH = DATA_DIR / "qring_health_history.db"
+DB_PATH = Path(os.getenv("LINGSHU_HEALTH_DB_PATH") or (DATA_DIR / "qring_health_history.db"))
+
+RING_TIMEZONE = dt.timezone(dt.timedelta(hours=8))
 
 SLOT_LABELS = [f"{i // 2:02d}:{(i % 2) * 30:02d}" for i in range(48)]
 
 
 def today_str() -> str:
-    return dt.datetime.now().strftime("%Y-%m-%d")
+    return dt.datetime.now(RING_TIMEZONE).strftime("%Y-%m-%d")
 
 
 def current_slot_index() -> int:
-    now = dt.datetime.now()
+    now = dt.datetime.now(RING_TIMEZONE)
     return now.hour * 2 + (1 if now.minute >= 30 else 0)
 
 
@@ -46,48 +49,30 @@ def parse_oudmon_bigdata_spo2(hex_str: str) -> dict[int, int]:
         return {}
 
     # 剥离 6 字节 BC header: [0xBC, 0x2A, len_lo, len_hi, crc_lo, crc_hi]
-    payload = raw[6:] if (raw[0] == 0xBC and raw[1] == 0x2A) else raw
+    framed = raw[:2] == bytes((0xBC, 0x2A))
+    payload = raw[6:] if framed else raw
     result: dict[int, int] = {}
 
-    # 格式 A（实测 R08_1B01 真机 55B = 6B头 + 49B载荷）: [day_offset(0=今天), 48B (24小时 x (min, max))]
-    if len(payload) % 49 == 0 and len(payload) >= 49:
-        off = 0
-        while off + 49 <= len(payload):
-            day_off = payload[off]
-            block = payload[off + 1 : off + 49]
-            if day_off == 0:
-                for h in range(24):
-                    v_min, v_max = block[h * 2], block[h * 2 + 1]
-                    vals = [v for v in (v_min, v_max) if 70 <= v <= 100]
-                    if vals:
-                        result[h * 2] = round(sum(vals) / len(vals))
-                break
-            off += 49
-        if result:
-            return result
+    # 只有恰好 48 字节的无头帧才是旧版半小时序列。
+    if len(payload) == 48 and not framed:
+        return {i: value for i, value in enumerate(payload) if 70 <= value <= 100}
 
-    # 格式 B: [days_count, day_offset, 48 bytes (24h x (min, max)) ...]
-    if len(payload) >= 50 and 1 <= payload[0] <= 7:
-        off = 1
-        while off + 49 <= len(payload):
-            day_off = payload[off]
-            block = payload[off + 1 : off + 49]
-            if day_off == 0:
-                for h in range(24):
-                    v_min, v_max = block[h * 2], block[h * 2 + 1]
-                    vals = [v for v in (v_min, v_max) if 70 <= v <= 100]
-                    if vals:
-                        result[h * 2] = round(sum(vals) / len(vals))
-                break
-            off += 49
-        if result:
-            return result
+    if len(payload) >= 49 and len(payload) % 49 == 0:
+        offset = 0
+    elif len(payload) >= 50 and (len(payload) - 1) == payload[0] * 49:
+        offset = 1
+    else:
+        return {}
 
-    # 兼容直接 48 字节半小时序列
-    if len(payload) >= 48:
-        for i in range(48):
-            if 70 <= payload[i] <= 100:
-                result[i] = int(payload[i])
+    for i in range(offset, len(payload), 49):
+        if payload[i] != 0:
+            continue
+        for hour in range(24):
+            start = i + 1 + hour * 2
+            values = [value for value in payload[start:start + 2] if 70 <= value <= 100]
+            if values:
+                result[hour * 2] = round(sum(values) / len(values))
+        break
     return result
 
 
@@ -117,11 +102,17 @@ def parse_oudmon_bigdata_sleep(hex_str: str) -> dict[str, Any] | None:
     wakeup_str = ""
     if 1 <= days_cnt <= 7 and len(payload) >= 10:
         off = 1
-        # 取最新一天 (day_offset == 0 或第 1 条)
-        day_off = payload[off]
-        blk_len = payload[off + 1]
-        if blk_len >= 6 and off + 2 + blk_len <= len(payload):
-            blk = payload[off + 2 : off + 2 + blk_len]
+        for _ in range(days_cnt):
+            if off + 2 > len(payload):
+                return None
+            day_off, blk_len = payload[off:off + 2]
+            off += 2
+            if blk_len < 6 or off + blk_len > len(payload):
+                return None
+            blk = payload[off:off + blk_len]
+            off += blk_len
+            if day_off != 0:
+                continue
             # 字节 0..1: 入睡相对当天0点分钟数（可能 > 1440 或前一天分钟），字节 2..3: 醒来分钟数
             st_min = int.from_bytes(blk[0:2], "little") % 1440
             ed_min = int.from_bytes(blk[2:4], "little") % 1440
@@ -147,7 +138,7 @@ def parse_oudmon_bigdata_sleep(hex_str: str) -> dict[str, Any] | None:
                     "minutes": dur,
                 })
                 cur_min = e_min
-            _ = day_off
+            break
 
     total_sleep = totals["deep"] + totals["light"] + totals["rem"]
     if total_sleep <= 0:
@@ -230,13 +221,25 @@ class HealthHistoryStore:
                 """
             )
 
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(half_hour_metrics)")}
+            for flag, column in (("hr_live", "hr_bpm"), ("spo2_live", "spo2_pct")):
+                if flag not in columns:
+                    conn.execute(f"ALTER TABLE half_hour_metrics ADD COLUMN {flag} INTEGER NOT NULL DEFAULT 0")
+                    conn.execute(
+                        f"UPDATE half_hour_metrics SET {flag}=1 WHERE {column} IS NOT NULL AND source!='ring_flash_cache'"
+                    )
+
+    @staticmethod
+    def _write_meta(conn: sqlite3.Connection, key: str, value: Any) -> None:
+        conn.execute(
+            "INSERT INTO sync_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
+
     def set_meta(self, key: str, value: Any) -> None:
-        raw = json.dumps(value, ensure_ascii=False)
         with self._lock, self._conn() as conn:
-            conn.execute(
-                "INSERT INTO sync_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (key, raw),
-            )
+            self._write_meta(conn, key, value)
 
     def get_all_meta(self) -> dict[str, Any]:
         with self._lock, self._conn() as conn:
@@ -262,189 +265,152 @@ class HealthHistoryStore:
     ) -> None:
         if all(v is None for v in (hr_bpm, spo2_pct, steps, calories_kcal, distance_m)):
             return
-        d = date_str or today_str()
-        s = current_slot_index() if slot_idx is None else max(0, min(47, int(slot_idx)))
-        now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = dt.datetime.now(RING_TIMEZONE)
+        day = date_str or now.date().isoformat()
+        slot = now.hour * 2 + now.minute // 30 if slot_idx is None else max(0, min(47, int(slot_idx)))
+        hr = hr_bpm if hr_bpm is not None and 30 <= hr_bpm <= 220 else None
+        spo2 = spo2_pct if spo2_pct is not None and 70 <= spo2_pct <= 100 else None
+        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
         with self._lock, self._conn() as conn:
-            cur = conn.execute(
-                "SELECT hr_bpm, spo2_pct, steps, calories_kcal, distance_m FROM half_hour_metrics WHERE date_str=? AND slot_idx=?",
-                (d, s),
-            ).fetchone()
-            cur_st = int(cur["steps"] or 0) if cur else 0
-            cur_cal = int(cur["calories_kcal"] or 0) if cur else 0
-            cur_dist = int(cur["distance_m"] or 0) if cur else 0
-            new_hr = hr_bpm if (hr_bpm is not None and 30 <= hr_bpm <= 220) else (cur["hr_bpm"] if cur else None)
-            new_sp = spo2_pct if (spo2_pct is not None and 70 <= spo2_pct <= 100) else (cur["spo2_pct"] if cur else None)
-            new_st = max(int(steps), cur_st) if (steps is not None and steps >= 0) else cur_st
-            new_cal = max(int(calories_kcal), cur_cal) if (calories_kcal is not None and calories_kcal >= 0) else cur_cal
-            new_dist = max(int(distance_m), cur_dist) if (distance_m is not None and distance_m >= 0) else cur_dist
-            conn.execute(
-                """
-                INSERT INTO half_hour_metrics(date_str, slot_idx, hr_bpm, spo2_pct, steps, calories_kcal, distance_m, source, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(date_str, slot_idx) DO UPDATE SET
-                    hr_bpm=excluded.hr_bpm,
-                    spo2_pct=excluded.spo2_pct,
-                    steps=excluded.steps,
-                    calories_kcal=excluded.calories_kcal,
-                    distance_m=excluded.distance_m,
-                    source=excluded.source,
-                    updated_at=excluded.updated_at
-                """,
-                (d, s, new_hr, new_sp, new_st, new_cal, new_dist, source, now_iso),
-            )
+            self._write_slot(conn, day, slot, (hr, spo2, steps, calories_kcal, distance_m), source, stamp)
+
+    @staticmethod
+    def _write_slot(conn: sqlite3.Connection, day: str, slot: int, values: tuple, source: str, stamp: str) -> None:
+        hr, spo2, steps, calories, distance = values
+        live = source != "ring_flash_cache"
+        conn.execute(
+            """
+            INSERT INTO half_hour_metrics(
+                date_str, slot_idx, hr_bpm, spo2_pct, steps, calories_kcal, distance_m, source, updated_at, hr_live, spo2_live
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date_str, slot_idx) DO UPDATE SET
+                hr_bpm=CASE WHEN excluded.hr_live OR NOT hr_live THEN COALESCE(excluded.hr_bpm, hr_bpm) ELSE hr_bpm END,
+                spo2_pct=CASE WHEN excluded.spo2_live OR NOT spo2_live THEN COALESCE(excluded.spo2_pct, spo2_pct) ELSE spo2_pct END,
+                hr_live=MAX(hr_live, excluded.hr_live),
+                spo2_live=MAX(spo2_live, excluded.spo2_live),
+                steps=MAX(COALESCE(steps, 0), excluded.steps),
+                calories_kcal=MAX(COALESCE(calories_kcal, 0), excluded.calories_kcal),
+                distance_m=MAX(COALESCE(distance_m, 0), excluded.distance_m),
+                source=CASE WHEN excluded.source='ring_flash_cache' AND (hr_live OR spo2_live) THEN source ELSE excluded.source END,
+                updated_at=excluded.updated_at
+            """,
+            (day, slot, hr, spo2, max(0, steps or 0), max(0, calories or 0), max(0, distance or 0),
+             source, stamp, int(live and hr is not None), int(live and spo2 is not None)),
+        )
 
     def ingest_cache_sync(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """接收来自 ESP32-C3 的完整指环 Flash 离线缓存同步包（心率/步数/血氧/睡眠/硬件自动设置）。"""
-        d = payload.get("date") or today_str()
-        now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        hr_slots = payload.get("hr_slots") or []
-        spo2_slots = payload.get("spo2_slots") or []
-        step_slots = payload.get("step_slots") or []
-        cal_slots = payload.get("cal_slots") or []
-        dist_slots = payload.get("dist_slots") or []
+        """校验后一次写入半小时记录、睡眠和同步摘要。"""
+        now = dt.datetime.now(RING_TIMEZONE)
+        today = now.date().isoformat()
+        day = payload.get("date", today)
+        if not isinstance(day, str) or dt.date.fromisoformat(day).isoformat() != day or day > today:
+            raise ValueError("date 必须是有效且不晚于今天的 YYYY-MM-DD 日期")
 
-        # 解析 BigData 血氧缓存（若有原始十六进制）
-        bd_spo2_hex = (payload.get("bigdata_spo2_hex") or "").strip()
-        bd_spo2_map = parse_oudmon_bigdata_spo2(bd_spo2_hex)
-        if bd_spo2_map:
-            if len(spo2_slots) < 48:
-                spo2_slots = list(spo2_slots) + [0] * (48 - len(spo2_slots))
-            for k, v in bd_spo2_map.items():
-                if 0 <= k < 48 and spo2_slots[k] == 0:
-                    spo2_slots[k] = v
+        def slots(key: str) -> list[int]:
+            values = payload.get(key, [])
+            if not isinstance(values, list) or len(values) > 48 or any(
+                type(value) is not int or not 0 <= value <= 2147483647 for value in values
+            ):
+                raise ValueError(f"{key} 必须是最多 48 项的非负整数数组")
+            return values + [0] * (48 - len(values))
 
-        # 合并 48 个半小时桶写入 SQLite（若是今天，过滤掉未来时段，防止指环循环缓存里残余的昨夜23:xx数据混入今天）
-        is_today = d == today_str()
-        max_slot = current_slot_index() if is_today else 47
-        hr_cnt = 0
-        sp_cnt = 0
-        step_total = 0
-        latest_hr = None
-        latest_sp = None
-        for i in range(48):
-            if i > max_slot:
-                continue
-            hv = int(hr_slots[i]) if i < len(hr_slots) and hr_slots[i] else None
-            sv = int(spo2_slots[i]) if i < len(spo2_slots) and spo2_slots[i] else None
-            st = int(step_slots[i]) if i < len(step_slots) and step_slots[i] else None
-            cl = int(cal_slots[i]) if i < len(cal_slots) and cal_slots[i] else None
-            ds = int(dist_slots[i]) if i < len(dist_slots) and dist_slots[i] else None
-            if hv and 30 <= hv <= 220:
-                hr_cnt += 1
-                latest_hr = hv
-            else:
-                hv = None
-            if sv and 70 <= sv <= 100:
-                sp_cnt += 1
-                latest_sp = sv
-            else:
-                sv = None
-            if st and st > 0:
-                step_total += st
-            if any(x is not None for x in (hv, sv, st, cl, ds)):
-                self.record_live_point(
-                    hr_bpm=hv,
-                    spo2_pct=sv,
-                    steps=st,
-                    calories_kcal=cl,
-                    distance_m=ds,
-                    source="ring_flash_cache",
-                    date_str=d,
-                    slot_idx=i,
-                )
-        # 清理今天数据库中可能残余的未来时段点
-        if is_today:
-            with self._lock, self._conn() as conn:
-                conn.execute("DELETE FROM half_hour_metrics WHERE date_str=? AND slot_idx>?", (d, max_slot))
+        def hex_field(key: str) -> str:
+            value = payload.get(key, "")
+            if not isinstance(value, str) or len(value) > 8192:
+                raise ValueError(f"{key} 必须是十六进制字符串")
+            return bytes.fromhex(value).hex()
 
-        # 解析睡眠（支持直接结构化对象或 BigData 0xBC 0x27 原始十六进制）
-        sleep_obj = payload.get("sleep")
-        bd_sleep_hex = (payload.get("bigdata_sleep_hex") or "").strip()
-        if not sleep_obj and bd_sleep_hex:
-            sleep_obj = parse_oudmon_bigdata_sleep(bd_sleep_hex)
+        heart_rates, oxygen, step_counts, calories, distances = [
+            slots(key) for key in ("hr_slots", "spo2_slots", "step_slots", "cal_slots", "dist_slots")
+        ]
+        spo2_hex = hex_field("bigdata_spo2_hex")
+        sleep_hex = hex_field("bigdata_sleep_hex")
+        for slot, spo2 in parse_oudmon_bigdata_spo2(spo2_hex).items():
+            if not oxygen[slot]:
+                oxygen[slot] = spo2
 
-        sleep_saved = False
-        if isinstance(sleep_obj, dict) and int(sleep_obj.get("total_minutes", 0)) > 0:
-            with self._lock, self._conn() as conn:
+        sleep = payload.get("sleep")
+        if sleep is not None and not isinstance(sleep, dict):
+            raise ValueError("sleep 必须是对象")
+        sleep = sleep or parse_oudmon_bigdata_sleep(sleep_hex)
+        sleep_values = None
+        if sleep:
+            minutes = [sleep.get(key, 0) for key in ("total_minutes", "deep_minutes", "light_minutes", "rem_minutes", "awake_minutes")]
+            score = sleep.get("score", 0)
+            bedtime, wakeup = sleep.get("bedtime", ""), sleep.get("wakeup", "")
+            segments = sleep.get("segments", [])
+            if (any(type(value) is not int or not 0 <= value <= 1440 for value in minutes)
+                or type(score) is not int or not 0 <= score <= 100
+                or not all(isinstance(value, str) and len(value) <= 5 for value in (bedtime, wakeup))
+                or not isinstance(segments, list) or len(segments) > 1440
+                or any(not isinstance(segment, dict) for segment in segments)):
+                raise ValueError("睡眠记录格式无效")
+            if minutes[0] > 0:
+                sleep_values = (*minutes, bedtime, wakeup, score, json.dumps(segments, ensure_ascii=False))
+
+        meta = {}
+        for key in ("auto_hr_enabled", "auto_spo2_enabled"):
+            if key in payload:
+                if type(payload[key]) is not bool:
+                    raise ValueError(f"{key} 必须是布尔值")
+                meta[key] = payload[key]
+        if "auto_hr_interval_min" in payload:
+            interval = payload["auto_hr_interval_min"]
+            if type(interval) is not int or not 0 <= interval <= 1440:
+                raise ValueError("自动测量间隔无效")
+            meta["auto_hr_interval_min"] = interval
+        if "c3_mode" in payload:
+            if payload["c3_mode"] not in ("stay", "burst"):
+                raise ValueError("C3 模式无效")
+            meta["c3_mode"] = payload["c3_mode"]
+
+        max_slot = now.hour * 2 + now.minute // 30 if day == today else 47
+        records = []
+        for slot in range(max_slot + 1):
+            hr = heart_rates[slot] if 30 <= heart_rates[slot] <= 220 else None
+            spo2 = oxygen[slot] if 70 <= oxygen[slot] <= 100 else None
+            values = (hr, spo2, step_counts[slot], calories[slot], distances[slot])
+            if any(values):
+                records.append((slot, values))
+        hr_points = [values[0] for _, values in records if values[0] is not None]
+        spo2_points = [values[1] for _, values in records if values[1] is not None]
+        counts = {
+            "hr_points": len(hr_points), "spo2_points": len(spo2_points),
+            "steps_total": sum(values[2] for _, values in records), "sleep_found": sleep_values is not None,
+        }
+        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._conn() as conn:
+            for slot, values in records:
+                self._write_slot(conn, day, slot, values, "ring_flash_cache", stamp)
+            if sleep_values:
                 conn.execute(
                     """
                     INSERT INTO daily_sleep(
-                        date_str, total_minutes, deep_minutes, light_minutes, rem_minutes, awake_minutes,
-                        bedtime, wakeup, score, segments_json, source, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        date_str,total_minutes,deep_minutes,light_minutes,rem_minutes,awake_minutes,
+                        bedtime,wakeup,score,segments_json,source,updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,'ring_flash_cache',?)
                     ON CONFLICT(date_str) DO UPDATE SET
-                        total_minutes=excluded.total_minutes,
-                        deep_minutes=excluded.deep_minutes,
-                        light_minutes=excluded.light_minutes,
-                        rem_minutes=excluded.rem_minutes,
-                        awake_minutes=excluded.awake_minutes,
-                        bedtime=excluded.bedtime,
-                        wakeup=excluded.wakeup,
-                        score=excluded.score,
-                        segments_json=excluded.segments_json,
-                        source=excluded.source,
-                        updated_at=excluded.updated_at
+                        total_minutes=excluded.total_minutes, deep_minutes=excluded.deep_minutes,
+                        light_minutes=excluded.light_minutes, rem_minutes=excluded.rem_minutes,
+                        awake_minutes=excluded.awake_minutes, bedtime=excluded.bedtime, wakeup=excluded.wakeup,
+                        score=excluded.score, segments_json=excluded.segments_json, updated_at=excluded.updated_at
                     """,
-                    (
-                        d,
-                        int(sleep_obj.get("total_minutes", 0)),
-                        int(sleep_obj.get("deep_minutes", 0)),
-                        int(sleep_obj.get("light_minutes", 0)),
-                        int(sleep_obj.get("rem_minutes", 0)),
-                        int(sleep_obj.get("awake_minutes", 0)),
-                        str(sleep_obj.get("bedtime", "")),
-                        str(sleep_obj.get("wakeup", "")),
-                        int(sleep_obj.get("score", 0)),
-                        json.dumps(sleep_obj.get("segments", []), ensure_ascii=False),
-                        "ring_flash_cache",
-                        now_iso,
-                    ),
+                    (day, *sleep_values, stamp),
                 )
-            sleep_saved = True
-
-        # 保存指环硬件自动记录配置与同步摘要
-        self.set_meta("last_cache_sync_at", now_iso)
-        self.set_meta("last_cache_sync_date", d)
-        if "auto_hr_enabled" in payload:
-            self.set_meta("auto_hr_enabled", bool(payload["auto_hr_enabled"]))
-        if "auto_hr_interval_min" in payload:
-            self.set_meta("auto_hr_interval_min", int(payload["auto_hr_interval_min"]))
-        if "auto_spo2_enabled" in payload:
-            self.set_meta("auto_spo2_enabled", bool(payload["auto_spo2_enabled"]))
-        if "c3_mode" in payload:
-            self.set_meta("c3_mode", str(payload["c3_mode"]))
-        if bd_sleep_hex:
-            self.set_meta("last_bd_sleep_hex_len", len(bd_sleep_hex) // 2)
-        if bd_spo2_hex:
-            self.set_meta("last_bd_spo2_hex_len", len(bd_spo2_hex) // 2)
-        self.set_meta(
-            "last_cache_counts",
-            {
-                "hr_points": hr_cnt,
-                "spo2_points": sp_cnt,
-                "steps_total": step_total,
-                "sleep_found": sleep_saved,
-                "bd_sleep_bytes": len(bd_sleep_hex.replace(" ", "")) // 2,
-                "bd_spo2_bytes": len(bd_spo2_hex.replace(" ", "")) // 2,
-            },
-        )
-        return {
-            "date": d,
-            "hr_points": hr_cnt,
-            "spo2_points": sp_cnt,
-            "steps_total": step_total,
-            "sleep_found": sleep_saved,
-            "latest_hr": latest_hr,
-            "latest_spo2": latest_sp,
-        }
+            meta.update(last_cache_sync_at=stamp, last_cache_sync_date=day,
+                        last_bd_sleep_hex_len=len(sleep_hex) // 2, last_bd_spo2_hex_len=len(spo2_hex) // 2)
+            meta["last_cache_counts"] = {**counts, "bd_sleep_bytes": len(sleep_hex) // 2, "bd_spo2_bytes": len(spo2_hex) // 2}
+            for key, value in meta.items():
+                self._write_meta(conn, key, value)
+        return {"date": day, **counts, "latest_hr": hr_points[-1] if hr_points else None,
+                "latest_spo2": spo2_points[-1] if spo2_points else None}
 
     def get_day_dashboard(self, date_str: str | None = None) -> dict[str, Any]:
         d = date_str or today_str()
         with self._lock, self._conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM half_hour_metrics WHERE date_str=? ORDER BY slot_idx ASC",
-                (d,),
+                "SELECT * FROM half_hour_metrics WHERE date_str=? AND slot_idx<=? ORDER BY slot_idx ASC",
+                (d, current_slot_index() if d == today_str() else 47),
             ).fetchall()
             sleep_row = conn.execute(
                 "SELECT * FROM daily_sleep WHERE date_str=?",

@@ -556,8 +556,9 @@ def save_console_settings(
             cfg["prompt"] = compiled_prompt
         if voiceprint_speakers is not None:
             vp = cfg.setdefault("voiceprint", {})
-            vp["url"] = "http://127.0.0.1:8002/voiceprint/health?key=lingshu-local-vp-key"
-            vp["speakers"] = voiceprint_speakers if voiceprint_speakers else ["default_user,主人,默认家庭成员"]
+            if not vp.get("url"):
+                vp["url"] = "http://127.0.0.1:8002/voiceprint/health?key=lingshu-local-vp-key"
+            vp["speakers"] = voiceprint_speakers
             if voiceprint_threshold is not None:
                 vp["similarity_threshold"] = round(float(voiceprint_threshold), 2)
         elif voiceprint_threshold is not None:

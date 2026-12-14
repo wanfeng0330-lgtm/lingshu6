@@ -1,6 +1,7 @@
 import httpx
 from typing import Dict, Any, List
 from config.logger import setup_logging
+from core.utils.lingshu_link import hub_headers
 
 TAG = __name__
 
@@ -30,10 +31,12 @@ class ContextDataProvider:
                 headers = headers.copy() if isinstance(headers, dict) else {}
                 # 将 device_id 添加到请求头
                 headers["device-id"] = device_id
+                auth = hub_headers(url)
+                headers.update(auth)
                 
                 # 发送请求（对本机回环地址绕过系统代理，避免 Windows 代理返回 502）
                 is_local = any(h in url for h in ("127.0.0.1", "localhost", "::1"))
-                with httpx.Client(timeout=3, trust_env=not is_local) as client:
+                with httpx.Client(timeout=3, trust_env=not (is_local or auth)) as client:
                     response = client.get(url, headers=headers)
                 
                 if response.status_code == 200:

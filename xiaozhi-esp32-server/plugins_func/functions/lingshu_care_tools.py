@@ -17,6 +17,11 @@ import httpx
 
 EDGE_HUB_URL = os.getenv("LINGSHU_EDGE_HUB_URL", "http://127.0.0.1:8002").rstrip("/")
 
+def _service_headers() -> dict[str, str]:
+    token = os.getenv("LINGSHU_SERVICE_TOKEN", "")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 try:
     from plugins_func.register import register_function, ToolType, ActionResponse, Action
 except ImportError:
@@ -65,12 +70,12 @@ CONTROL_DEVICE_DESC = {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["on", "off", "mark_taken"],
-                    "description": "执行动作：on(开启) / off(关闭) / mark_taken(记录已服药)",
+                    "enum": ["on", "off", "set_temp", "mark_taken"],
+                    "description": "开启、关闭、设置热敷温度或记录已服药。",
                 },
                 "temp_c": {
                     "type": "integer",
-                    "description": "热敷腰带目标温度（38~46℃），仅 heating_belt 开启时可选",
+                    "description": "热敷目标温度（38~46℃），开启时可选，调温时必填。",
                 },
             },
             "required": ["device", "action"],
@@ -183,23 +188,26 @@ SET_DDSD_MODE_DESC = {
 @register_function("lingshu_get_vitals_and_safety", GET_VITALS_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_get_vitals_and_safety(conn=None):
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.get(f"{EDGE_HUB_URL}/api/vitals/latest")
         resp.raise_for_status()
         data = resp.json()
         q = data["qring"]
+        vitals = q.get("vitals_current", q)
         r = data["radar"]
         rasc = data["rasc"]
         parts = []
         if q.get("connected"):
             bat = f"电量 {q['battery_pct']}%" if q.get("battery_pct") is not None else "电量待同步"
-            hr = f"心率 {q['heart_rate_bpm']} 次/分" if q.get("heart_rate_bpm") is not None else "心率暂未出数（可能刚戴上或待测）"
-            spo2 = f"血氧 {q['spo2_pct']}%" if q.get("spo2_pct") is not None else "血氧待下次巡检"
-            parts.append(f"真机指环在线（{bat}，{hr}，{spo2}）")
+            hr = f"心率 {vitals['heart_rate_bpm']} 次/分" if vitals.get("heart_rate_bpm") is not None else "暂无有效心率"
+            spo2 = f"血氧 {vitals['spo2_pct']}%" if vitals.get("spo2_pct") is not None else "暂无有效血氧"
+            source = "模拟读数" if q.get("source") == "simulated" else "指环在线"
+            parts.append(f"{source}（{bat}，{hr}，{spo2}）")
         else:
             parts.append("指环当前未连接")
         if r.get("online"):
-            parts.append(f"雷达在线（距离 {r['distance_cm']} 厘米，连续静坐 {r['sedentary_minutes']} 分钟）")
+            dist = f"距离 {r['distance_cm']} 厘米" if r.get("distance_valid", r.get("presence")) else "暂无有效距离"
+            parts.append(f"雷达在线（{dist}，连续静坐 {r['sedentary_minutes']} 分钟）")
         rasc_cn = {"GREEN": "绿色平稳", "YELLOW": "轻度预警", "RED": "高危红警"}.get(rasc["level"], rasc["level"])
         parts.append(f"安全状态：{rasc_cn}（{rasc['summary']}）")
         summary = "；".join(parts) + "。请按你当前人设用自然口语转述，不要念英文词，也不要提未接入的设备。"
@@ -214,7 +222,7 @@ async def lingshu_control_home_device(conn=None, device: str = "heating_belt", a
     if temp_c is not None:
         payload["temp_c"] = temp_c
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.post(f"{EDGE_HUB_URL}/api/home/device", json=payload)
         if resp.status_code == 503:
             detail = resp.json().get("detail", "该外设当前未接入硬件")
@@ -224,6 +232,8 @@ async def lingshu_control_home_device(conn=None, device: str = "heating_belt", a
             return ActionResponse(Action.REQLLM, f"操作被安全护栏拦下：{detail}。请温和说明原因。", None)
         resp.raise_for_status()
         dev_info = resp.json()["device"]
+        if dev_info.get("mode") == "simulated":
+            return ActionResponse(Action.RESPONSE, None, "已更新热敷演示状态，实体腰带未接入控制。")
         return ActionResponse(Action.REQLLM, f"已完成操作：{dev_info['name']} 状态已更新，请用你的角色口语简短回应用户。", None)
     except Exception as exc:
         return ActionResponse(Action.REQLLM, f"控制外设失败：{exc}", None)
@@ -232,14 +242,12 @@ async def lingshu_control_home_device(conn=None, device: str = "heating_belt", a
 @register_function("lingshu_trigger_emergency_stop", ESTOP_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_trigger_emergency_stop(conn=None, reason: str = "老人语音呼叫紧急停止"):
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.post(f"{EDGE_HUB_URL}/api/safety/estop", params={"reason": reason})
         resp.raise_for_status()
-        return ActionResponse(
-            Action.RESPONSE,
-            None,
-            "好的，已经立刻为您紧急停止所有理疗和热敷设备！您现在感觉怎么样，需要联系家人吗？",
-        )
+        if resp.json().get("estop", {}).get("confirmed") is True:
+            return ActionResponse(Action.RESPONSE, None, "理疗端已确认停止，热敷控制已锁止。")
+        return ActionResponse(Action.RESPONSE, None, "热敷控制已锁止。机械臂停止尚未确认，请按设备上的急停按钮。")
     except Exception as exc:
         return ActionResponse(Action.REQLLM, f"急停请求异常，请立即按下硬件急停按钮：{exc}", None)
 
@@ -247,10 +255,12 @@ async def lingshu_trigger_emergency_stop(conn=None, reason: str = "老人语音�
 @register_function("lingshu_cancel_sos", CANCEL_SOS_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_cancel_sos(conn=None, reason: str = "老人语音确认误触取消"):
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.post(f"{EDGE_HUB_URL}/api/sos/cancel", params={"reason": reason})
         resp.raise_for_status()
-        return ActionResponse(Action.RESPONSE, None, "好的，已经为您取消刚才的指环求助提醒，没事就好！")
+        if resp.json().get("cancelled") is True:
+            return ActionResponse(Action.RESPONSE, None, "已取消本次指环求助。")
+        return ActionResponse(Action.RESPONSE, None, "当前没有可以取消的指环求助。")
     except Exception as exc:
         return ActionResponse(Action.REQLLM, f"取消求助异常：{exc}", None)
 
@@ -260,7 +270,7 @@ async def lingshu_search_tcm_knowledge(conn=None, query: str = ""):
     if not query.strip():
         return ActionResponse(Action.REQLLM, "请告诉我想查询哪方面的中医养生或穴位知识。", None)
     try:
-        async with httpx.AsyncClient(timeout=3.5, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.5, trust_env=False, headers=_service_headers()) as client:
             resp = await client.get(f"{EDGE_HUB_URL}/api/kb/search", params={"q": query.strip(), "top_k": 3})
         resp.raise_for_status()
         hits = resp.json().get("hits", [])
@@ -280,7 +290,7 @@ async def lingshu_remember_health_note(conn=None, content: str = "", kind: str =
     if not content.strip():
         return ActionResponse(Action.REQLLM, "记忆内容为空，请确认需要记住什么。", None)
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.post(
                 f"{EDGE_HUB_URL}/api/memory/edge",
                 json={"content": content.strip(), "kind": kind, "source": "voice_note"},
@@ -299,10 +309,10 @@ async def lingshu_remember_health_note(conn=None, content: str = "", kind: str =
 @register_function("lingshu_switch_voice", SWITCH_VOICE_DESC, ToolType.SYSTEM_CTL)
 async def lingshu_switch_voice(conn=None, voice_name: str = "晓东"):
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.post(
-                f"{EDGE_HUB_URL}/api/console/settings",
-                json={"voice_query": voice_name.strip(), "skip_push": True},
+                f"{EDGE_HUB_URL}/api/voice/settings",
+                json={"voice_query": voice_name.strip()},
             )
         if resp.status_code == 404:
             return ActionResponse(
@@ -354,10 +364,10 @@ async def lingshu_set_ddsd_mode(conn=None, mode: str = "standard"):
     except Exception:
         pass
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
             resp = await client.post(
-                f"{EDGE_HUB_URL}/api/console/settings",
-                json={"ddsd_mode": m, "skip_push": True},
+                f"{EDGE_HUB_URL}/api/voice/settings",
+                json={"ddsd_mode": m},
             )
             resp.raise_for_status()
         cn = cn_map[m]
