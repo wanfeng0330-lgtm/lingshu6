@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     from core.connection import ConnectionHandler
 from core.utils.util import audio_to_data
 from core.handle.abortHandle import handleAbortMessage
+from core.handle.helloHandle import checkWakeupWords
 from core.handle.intentHandler import handle_user_intent
 from core.utils.output_counter import check_device_output_limit
 from core.handle.sendAudioHandle import send_stt_message, SentenceType
@@ -26,7 +27,8 @@ async def handleAudioMessage(conn: "ConnectionHandler", pcm_frame):
             conn.vad_resume_task = asyncio.create_task(resume_vad_detection(conn))
         return
     # 借鉴 LiveKit min_interruption_duration：播报期需持续有效人声 >= 420ms 才触发服务端打断，避免咳嗽/轻响误掐断
-    if conn.client_is_speaking and conn.client_listen_mode != "manual":
+    # 放歌期间禁用纯 VAD 打断，严格等待 ASR 确认“小灵小灵”后再打断
+    if conn.client_is_speaking and conn.client_listen_mode != "manual" and not is_music_playing(conn):
         if have_voice:
             now_ms = time.time() * 1000
             start_ms = float(getattr(conn, "_barge_in_voice_start_ms", 0.0) or 0.0)
@@ -65,6 +67,40 @@ def _is_asr_noise_garbage(raw: str) -> bool:
         if len(zh_chars) < 4:
             return True
     return False
+
+
+_MUSIC_WAKE_PATTERN = re.compile(
+    r"(?:小|晓|肖)[灵铃零凌玲琳菱][\s，,。\.、!！?？~～]*(?:小|晓|肖)[灵铃零凌玲琳菱]"
+)
+
+
+def is_music_playing(conn: "ConnectionHandler") -> bool:
+    """判断当前是否正在播放本地音乐（校验发言状态与轮次ID，避免残留标志锁死）。"""
+    if not getattr(conn, "is_playing_music", False):
+        return False
+    if not getattr(conn, "client_is_speaking", False):
+        return False
+    music_sid = getattr(conn, "_music_sentence_id", None)
+    if music_sid and getattr(conn, "sentence_id", None) != music_sid:
+        return False
+    return True
+
+
+def _extract_music_wake_command(raw: str) -> tuple[bool, str]:
+    """放歌期间专用唤醒词门禁：仅匹配“小灵小灵”（容忍同音字与标点），返回 (是否命中, 唤醒词后的附带指令)。"""
+    text = (raw or "").strip()
+    if not text:
+        return False, ""
+    m = _MUSIC_WAKE_PATTERN.search(text)
+    if not m:
+        return False, ""
+    prefix = re.sub(r"[\s，,。\.、!！?？~～\"'()（）]+", "", text[: m.start()])
+    # 允许句首最多带 2 个语气词（如“哎”“喂”“嗯”），避免别人句子中间偶提而被误打断
+    if len(prefix) > 2:
+        return False, ""
+    trailing = re.sub(r"^[\s，,。\.、!！?？~～]+", "", text[m.end() :]).strip()
+    trailing_clean = re.sub(r"[\s，,。\.、!！?？~～]+", "", trailing)
+    return True, (trailing if trailing_clean else "")
 
 
 def _merge_turn_chunks(chunks: list[str], tail: str) -> str:
@@ -129,6 +165,28 @@ async def startToChat(conn: "ConnectionHandler", text, _from_flush: bool = False
         conn.logger.bind(tag=TAG).info(f"过滤 ASR 背景杂音/乱码，跳过本轮回复: {plain_check!r}")
         return
 
+    # 放歌期严格门禁：仅“小灵小灵”可打断音乐，普通人声/聊天/歌词串音全部静默忽略（不调LLM、不改sentence_id）
+    music_wake_override = False
+    if is_music_playing(conn):
+        matched_wake, trailing_cmd = _extract_music_wake_command(plain_check)
+        if not matched_wake:
+            conn._pending_utterance_wav = None
+            conn.logger.bind(tag=TAG).info(
+                f"[Music-Guard] 放歌中未检测到「小灵小灵」，保持播放不打断: {plain_check!r}"
+            )
+            return
+        conn.logger.bind(tag=TAG).info(
+            f"[Music-Guard] 放歌中检测到「小灵小灵」，立即打断音乐 | trailing={trailing_cmd!r} | raw={plain_check!r}"
+        )
+        await handleAbortMessage(conn)
+        if not trailing_cmd:
+            conn._pending_utterance_wav = None
+            if await checkWakeupWords(conn, "小灵小灵"):
+                return
+            plain_check = "小灵小灵"
+            actual_text = "小灵小灵"
+        music_wake_override = True
+
     # TEN 风格半句拼接：若上一句被判 wait_continue 暂存在缓冲区，把前半句和本句合并后强制终结回答
     buffered_chunks = list(getattr(conn, "_unfinished_turn_chunks", None) or [])
     merged_from_buffer = False
@@ -150,7 +208,7 @@ async def startToChat(conn: "ConnectionHandler", text, _from_flush: bool = False
             actual_text = merged_clean
         merged_from_buffer = True
 
-    conn._force_finalize_turn = bool(_from_flush or merged_from_buffer)
+    conn._force_finalize_turn = bool(_from_flush or merged_from_buffer or music_wake_override)
 
     try:
         # 暂存本句干净文本与声纹，交由 intentHandler (intent_llm 统一语义路由+DDSD) 放行后再异步上报 :8002

@@ -116,6 +116,8 @@ class ConnectionHandler:
         # 客户端状态相关
         self.client_abort = False
         self.client_is_speaking = False
+        self.is_playing_music = False
+        self._music_sentence_id = None
         self.client_listen_mode = "auto"
         self.client_aec = False  # 是否启用了服务端AEC
 
@@ -1568,6 +1570,8 @@ class ConnectionHandler:
 
     def clearSpeakStatus(self):
         self.client_is_speaking = False
+        self.is_playing_music = False
+        self._music_sentence_id = None
         self.logger.bind(tag=TAG).debug(f"清除服务端讲话状态")
 
     async def close(self, ws=None):
@@ -1598,6 +1602,8 @@ class ConnectionHandler:
                 pending_turn_task.cancel()
             self._unfinished_turn_task = None
             self._unfinished_turn_chunks = []
+            self.is_playing_music = False
+            self._music_sentence_id = None
 
             # 取消超时任务
             if self.timeout_task and not self.timeout_task.done():

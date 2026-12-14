@@ -123,7 +123,6 @@ async def handle_user_intent(conn: "ConnectionHandler", text: str) -> bool:
         _fire_utterance_report(conn, text)
         return False
 
-    conn.sentence_id = str(uuid.uuid4().hex)
     return await process_intent_result(conn, intent_result, text)
 
 
@@ -277,6 +276,9 @@ async def process_intent_result(
     # 即将执行工具/上下文回复前，若小灵仍在播报旧话，此时再干净打断（LiveKit 验证后打断）
     if conn.client_is_speaking and conn.client_listen_mode != "manual":
         await handleAbortMessage(conn)
+
+    # 确认要执行工具/上下文回复后再分配新轮次 ID，避免旁白/半句静默放行时误覆盖正在播放的 sentence_id
+    conn.sentence_id = str(uuid.uuid4().hex)
 
     if function_name == "result_for_context":
         await send_stt_message(conn, original_text)

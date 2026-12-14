@@ -83,29 +83,35 @@ class ASRProviderBase(ABC):
             if conn.asr.interface_type != InterfaceType.STREAM and conn.client_voice_stop:
                 pcm_bytes = b"".join(conn.asr_audio)
                 if len(pcm_bytes) > 1920 * 15:
-                    stop_duration_ms = time.time() * 1000 - getattr(conn, "vad_last_voice_time", 0)
-                    now_m = time.monotonic()
-                    hold_until = float(getattr(conn, "_smart_turn_hold_until", 0.0) or 0.0)
-                    max_hold_ms = 2200
-                    if stop_duration_ms < max_hold_ms:
-                        if now_m < hold_until:
-                            # 仍在 SmartTurn 延展等待窗口内，严禁穿透误提交！
-                            conn.client_voice_stop = False
-                            return
-                        from core.utils.smart_turn_detector import get_smart_turn_detector
-
-                        detector = get_smart_turn_detector()
-                        if detector.ready:
-                            prob, st_ms = await asyncio.to_thread(
-                                detector.predict, pcm_bytes, int(stop_duration_ms)
-                            )
-                            logger.bind(tag=TAG).info(
-                                f"[SmartTurn v3.2] prob={prob:.3f} ({st_ms}ms) silence={int(stop_duration_ms)}ms"
-                            )
-                            if prob < 0.50:
-                                conn._smart_turn_hold_until = now_m + 0.30
+                    # 放歌期间跳过 SmartTurn 2.2s 语义等待，让“小灵小灵”唤醒打断即时响应（非唤醒词由 Music-Guard 静默丢弃）
+                    in_music_playback = (
+                        bool(getattr(conn, "is_playing_music", False))
+                        and bool(getattr(conn, "client_is_speaking", False))
+                    )
+                    if not in_music_playback:
+                        stop_duration_ms = time.time() * 1000 - getattr(conn, "vad_last_voice_time", 0)
+                        now_m = time.monotonic()
+                        hold_until = float(getattr(conn, "_smart_turn_hold_until", 0.0) or 0.0)
+                        max_hold_ms = 2200
+                        if stop_duration_ms < max_hold_ms:
+                            if now_m < hold_until:
+                                # 仍在 SmartTurn 延展等待窗口内，严禁穿透误提交！
                                 conn.client_voice_stop = False
                                 return
+                            from core.utils.smart_turn_detector import get_smart_turn_detector
+
+                            detector = get_smart_turn_detector()
+                            if detector.ready:
+                                prob, st_ms = await asyncio.to_thread(
+                                    detector.predict, pcm_bytes, int(stop_duration_ms)
+                                )
+                                logger.bind(tag=TAG).info(
+                                    f"[SmartTurn v3.2] prob={prob:.3f} ({st_ms}ms) silence={int(stop_duration_ms)}ms"
+                                )
+                                if prob < 0.50:
+                                    conn._smart_turn_hold_until = now_m + 0.30
+                                    conn.client_voice_stop = False
+                                    return
                     conn._smart_turn_hold_until = 0.0
                     await self.handle_voice_stop(conn, [pcm_bytes])
                 conn.reset_audio_states()
