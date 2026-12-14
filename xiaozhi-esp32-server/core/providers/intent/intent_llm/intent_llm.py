@@ -53,7 +53,7 @@ class IntentProvider(IntentProviderBase):
             "【特殊内置路由动作（与工具格式相同，均用 function_call 返回）】\n"
             "1. continue_chat：确认为面向小灵的正常闲聊、提问、求助、倾诉、吐槽、讨论话题，且无需调用上方工具时返回。\n"
             "   返回：{\"function_call\": {\"name\": \"continue_chat\"}}\n"
-            "2. result_for_context：仅限查询纯当前几点钟、今天几月几号、星期几、农历日期或设备所在城市！严禁将“天气”或“新闻”路由到 result_for_context！\n"
+            "2. result_for_context：仅限用户明确提问当前几点钟、今天几月几号、星期几、农历日期或设备所在城市！严禁将“天气”“新闻”或单纯陈述时长的话（如“6分钟了”“过了十分钟了”）路由到 result_for_context！\n"
             "   返回：{\"function_call\": {\"name\": \"result_for_context\"}}\n"
             "3. ignore_side_talk：防插嘴/旁白拒识动作——当语音并非面向小灵（例如：在和旁边的朋友/家人聊天、用第三人称“他/它”向别人介绍小灵、讨论旁边的电脑/手机操作如“我点查看/你定”、远场含糊导致语音识别不通顺的乱码碎语、电视/短视频/直播广告、或无承接上文的孤立 1~2 字杂音/口头禅如“嗯/哦/好/谢/王一”）时，必须静默拦截，具体松紧度严格遵循底部 [DDSD_POLICY]！\n"
             "   返回：{\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
@@ -66,7 +66,7 @@ class IntentProvider(IntentProviderBase):
             "【语义路由铁律（按语义理解，不依赖死板关键词）】\n"
             "1. 音乐点播/续播/换歌：无论用户怎么自然表达（如想听歌、继续放、接着来、再来一首、不想听这首、换个轻快风格、点某歌手或某歌），"
             "必须调用 play_music！若未明确指出 `<musicNames>` 中的歌名或歌手，参数 song_name 必须填 \"random\"。\n"
-            "2. 智能防插嘴/旁白拒识调节：无论怎么表达开启、关闭、调严格（人多/电视吵时别插嘴）、调标准或询问当前是否开启，必须调用 lingshu_set_ddsd_mode（mode 取 off/standard/strict/query）。\n"
+            "2. 智能防插嘴/旁白拒识调节：仅当用户明确提到防插嘴、旁白拒识、过滤旁白/电视声或别乱插话时，才调用 lingshu_set_ddsd_mode（mode 取 off/standard/strict/query）；严禁因其他含“模式”的无关话（如“大剧情模式”“睡眠模式”）误调此工具！\n"
             "3. 结束/静默退出：仅当用户明确要求助手闭嘴、安静、退下、别说了、再见、拜拜时，调用 handle_exit_intent（要求闭嘴/安静时 say_goodbye 设为空字符串 \"\"）；"
             "严禁把孤立单字（如“谢。”“好。”）或疑问句（“怎么关机”）判为 handle_exit_intent。\n"
             "4. 天气查询：只要用户询问今天/明天/未来天气、冷不冷、气温几度、下不下雨、穿什么衣服或任意城市天气，必须调用 get_weather（未指明城市时 location 传空字符串 \"\" 或省略）！\n"
@@ -123,6 +123,8 @@ class IntentProvider(IntentProviderBase):
 
         if rms <= 0:
             rms_desc = "未知"
+        elif rms < 150:
+            rms_desc = f"极弱远场背景音({rms})"
         elif rms < 280:
             rms_desc = f"偏弱远场({rms})"
         elif rms < 850:
@@ -159,7 +161,7 @@ class IntentProvider(IntentProviderBase):
                 "  🚫 拦截以下明确非指向性语音（严禁误判为 wait_continue！）：\n"
                 "     1) 和旁边人对话：呼喊家人/朋友（“妈帮我拿一下”）、用第三人称“他/它”向旁人介绍小灵（“你以后可以跟他聊”）、或与旁人协同操作电脑/手机/事务（“我点查看”“你定”“你改一下设备”）-> ignore_side_talk\n"
                 "     2) 远场含糊导致的 ASR 识别不通顺/语无伦次乱码碎语（如“一这规定有额度”“依就有活定的”“因有用那个倒”“并对到处通制不了”）-> ignore_side_talk\n"
-                "     3) 未知说话人的电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）-> ignore_side_talk（已注册主人清晰完整说话不是电视广告）\n"
+                "     3) 未知说话人的电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”），以及极弱远场背景音(<150)且未注册声纹的非明确指令碎语/旁人闲聊 -> ignore_side_talk（已注册主人清晰完整说话不是电视广告）\n"
                 "     4) 无承接上文的孤立 1~2 字口头禅/杂音（如“嗯”“哦”“谢”“王一”）-> ignore_side_talk\n"
                 "     5) 明确正在接打电话（如“喂哪位/我在忙待会儿回你”）-> sleep_standby\n"
                 "【standard 校准示例】\n"
@@ -224,13 +226,23 @@ class IntentProvider(IntentProviderBase):
 
         llm_start_time = time.time()
         try:
-            intent = await asyncio.to_thread(
-                self.llm.response_no_stream,
-                system_prompt=prompt_full,
-                user_prompt=user_prompt,
-                temperature=0.0,
-                max_tokens=160,
+            intent = await asyncio.wait_for(
+                asyncio.to_thread(
+                    self.llm.response_no_stream,
+                    system_prompt=prompt_full,
+                    user_prompt=user_prompt,
+                    temperature=0.0,
+                    max_tokens=160,
+                ),
+                timeout=8.0,
             )
+        except asyncio.TimeoutError:
+            logger.bind(tag=TAG).warning(
+                f"[intent_llm >8000ms timeout mode={ddsd_mode} rms={rms} spk={speaker_name}] 回退策略处理 | text={text!r}"
+            )
+            if ddsd_mode != "off" and speaker_name == "未知说话人" and 0 < rms < 180:
+                return '{"function_call": {"name": "ignore_side_talk", "arguments": {"reason": "意图超时且远场未知说话人低能量"}}}'
+            return '{"function_call": {"name": "continue_chat"}}'
         except Exception as e:
             logger.bind(tag=TAG).error(f"Error in intent detection LLM call: {e}")
             return '{"function_call": {"name": "continue_chat"}}'
@@ -247,10 +259,25 @@ class IntentProvider(IntentProviderBase):
                 fn = intent_data["function_call"].get("name")
                 args = intent_data["function_call"].get("arguments", {})
                 if ddsd_mode == "off" and fn in ("ignore_side_talk", "sleep_standby"):
+                    logger.bind(tag=TAG).info(
+                        f"[intent_llm {llm_ms}ms mode={ddsd_mode} rms={rms} spk={speaker_name}] -> {fn} (off放行->continue_chat) | text={text!r}"
+                    )
                     return '{"function_call": {"name": "continue_chat"}}'
                 if force_finalize and fn == "wait_continue":
-                    if ddsd_mode == "strict":
-                        return '{"function_call": {"name": "ignore_side_talk", "arguments": {"reason": "strict模式超时未成完整指令"}}}'
+                    if ddsd_mode == "strict" or (
+                        ddsd_mode != "off" and speaker_name == "未知说话人" and 0 < rms < 220
+                    ):
+                        reason = "strict模式超时未成完整指令" if ddsd_mode == "strict" else "远场未知说话人半句超时忽略"
+                        logger.bind(tag=TAG).info(
+                            f"[intent_llm {llm_ms}ms mode={ddsd_mode} rms={rms} spk={speaker_name}] -> wait_continue (超时收口->ignore_side_talk:{reason}) | text={text!r}"
+                        )
+                        return json.dumps(
+                            {"function_call": {"name": "ignore_side_talk", "arguments": {"reason": reason}}},
+                            ensure_ascii=False,
+                        )
+                    logger.bind(tag=TAG).info(
+                        f"[intent_llm {llm_ms}ms mode={ddsd_mode} rms={rms} spk={speaker_name}] -> wait_continue (超时收口->continue_chat) | text={text!r}"
+                    )
                     return '{"function_call": {"name": "continue_chat"}}'
                 logger.bind(tag=TAG).info(
                     f"[intent_llm {llm_ms}ms mode={ddsd_mode} rms={rms} spk={speaker_name}] -> {fn} args={args} | text={text!r}"

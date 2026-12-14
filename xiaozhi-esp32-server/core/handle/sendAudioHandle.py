@@ -14,8 +14,8 @@ from core.utils.audioRateController import AudioRateController
 TAG = __name__
 # 音频帧时长（毫秒）
 AUDIO_FRAME_DURATION = 60
-# 预缓冲包数量，直接发送以减少延迟
-PRE_BUFFER_COUNT = 5
+# 预缓冲包数量，直接发送以减少延迟（局域网 3 帧 = 180ms，既防抖又让打断尾音极短）
+PRE_BUFFER_COUNT = 3
 
 
 async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text, sentence_id=None):
@@ -55,12 +55,13 @@ async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text
             await conn.close()
 
 
-async def _wait_for_audio_completion(conn: "ConnectionHandler"):
+async def _wait_for_audio_completion(conn: "ConnectionHandler", sentence_id=None):
     """
     等待音频队列清空并等待预缓冲包播放完成
 
     Args:
         conn: 连接对象
+        sentence_id: 当前轮次 ID，若被打断或已切轮则立即返回不空等
     """
     if hasattr(conn, "audio_rate_controller") and conn.audio_rate_controller:
         rate_controller = conn.audio_rate_controller
@@ -70,13 +71,21 @@ async def _wait_for_audio_completion(conn: "ConnectionHandler"):
         )
         await rate_controller.queue_empty_event.wait()
 
+        if conn.client_abort or (sentence_id is not None and sentence_id != conn.sentence_id):
+            return
+
         if send_delay_ms > 0:
             # 自定义节奏：等待最后帧在客户端播放完成
             playback_time = 2 * rate_controller.interval_ms / 1000.0
         else:
             # 默认节奏：前 N 帧预缓冲已直接发出，需要等待它们播放完成
             playback_time = (PRE_BUFFER_COUNT + 2) * rate_controller.interval_ms / 1000.0
-        await asyncio.sleep(playback_time)
+        # 分段小睡以便被打断时 40ms 内立即唤醒，避免阻塞 _audio_play_priority_thread
+        deadline = time.monotonic() + playback_time
+        while time.monotonic() < deadline:
+            if conn.client_abort or (sentence_id is not None and sentence_id != conn.sentence_id):
+                return
+            await asyncio.sleep(min(0.04, max(0.0, deadline - time.monotonic())))
 
         conn.logger.bind(tag=TAG).debug("音频发送完成")
 
@@ -302,10 +311,10 @@ async def send_tts_message(conn: "ConnectionHandler", state, text=None):
             audios = await audio_to_data(stop_tts_notify_voice, is_opus=True)
             await sendAudio(conn, audios)
         # 等待所有音频包发送完成
-        await _wait_for_audio_completion(conn)
+        await _wait_for_audio_completion(conn, sentence_id=current_sentence_id)
 
-        # 检查是否是当前轮次
-        if current_sentence_id != conn.sentence_id:
+        # 检查是否是当前轮次（若已被打断则不再重复发 stop 或误清下一轮状态）
+        if conn.client_abort or current_sentence_id != conn.sentence_id:
             return
 
         # 停止音频发送循环（仅在流控器已初始化时调用）

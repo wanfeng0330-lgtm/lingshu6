@@ -275,17 +275,24 @@ def extract_json_from_string(input_string):
 
 
 def audio_to_data_stream(
-    audio_file_path, is_opus=True, callback: Callable[[Any], Any] = None, sample_rate=16000, opus_encoder=None
+    audio_file_path,
+    is_opus=True,
+    callback: Callable[[Any], Any] = None,
+    sample_rate=16000,
+    opus_encoder=None,
+    should_abort: Callable[[], bool] | None = None,
 ) -> None:
     with _ffmpeg_path_override():
         _audio_to_data_stream_inner(
-            audio_file_path, is_opus, callback, sample_rate, opus_encoder
+            audio_file_path, is_opus, callback, sample_rate, opus_encoder, should_abort
         )
 
 
 def _audio_to_data_stream_inner(
-    audio_file_path, is_opus, callback, sample_rate, opus_encoder
+    audio_file_path, is_opus, callback, sample_rate, opus_encoder, should_abort=None
 ):
+    if should_abort and should_abort():
+        return
     file_type = os.path.splitext(audio_file_path)[1]
     if file_type:
         file_type = file_type.lstrip(".")
@@ -293,8 +300,10 @@ def _audio_to_data_stream_inner(
     audio = AudioSegment.from_file(
         audio_file_path, format=file_type, parameters=["-nostdin"]
     )
+    if should_abort and should_abort():
+        return
     audio = audio.set_channels(1).set_frame_rate(sample_rate).set_sample_width(2)
-    pcm_to_data_stream(audio.raw_data, is_opus, callback, sample_rate, opus_encoder)
+    pcm_to_data_stream(audio.raw_data, is_opus, callback, sample_rate, opus_encoder, should_abort=should_abort)
 
 
 async def audio_to_data(
@@ -377,11 +386,19 @@ async def audio_to_data(
 
 
 def audio_bytes_to_data_stream(
-    audio_bytes, file_type, is_opus, callback: Callable[[Any], Any], sample_rate=16000, opus_encoder=None
+    audio_bytes,
+    file_type,
+    is_opus,
+    callback: Callable[[Any], Any],
+    sample_rate=16000,
+    opus_encoder=None,
+    should_abort: Callable[[], bool] | None = None,
 ) -> None:
     """
     直接用音频二进制数据转为opus/pcm数据，支持wav、mp3、p3
     """
+    if should_abort and should_abort():
+        return
     if file_type == "p3":
         # 直接用p3解码
         return p3.decode_opus_from_bytes_stream(audio_bytes, callback)
@@ -391,12 +408,21 @@ def audio_bytes_to_data_stream(
             audio = AudioSegment.from_file(
                 BytesIO(audio_bytes), format=file_type, parameters=["-nostdin"]
             )
+        if should_abort and should_abort():
+            return
         audio = audio.set_channels(1).set_frame_rate(sample_rate).set_sample_width(2)
         raw_data = audio.raw_data
-        pcm_to_data_stream(raw_data, is_opus, callback, sample_rate, opus_encoder)
+        pcm_to_data_stream(raw_data, is_opus, callback, sample_rate, opus_encoder, should_abort=should_abort)
 
 
-def pcm_to_data_stream(raw_data, is_opus=True, callback: Callable[[Any], Any] = None, sample_rate=16000, opus_encoder=None):
+def pcm_to_data_stream(
+    raw_data,
+    is_opus=True,
+    callback: Callable[[Any], Any] = None,
+    sample_rate=16000,
+    opus_encoder=None,
+    should_abort: Callable[[], bool] | None = None,
+):
     """
     将PCM数据流式编码为Opus或直接输出PCM
 
@@ -406,6 +432,7 @@ def pcm_to_data_stream(raw_data, is_opus=True, callback: Callable[[Any], Any] = 
         callback: 回调函数
         sample_rate: 采样率
         opus_encoder: OpusEncoderUtils对象(推荐提供以保持编码器状态连续)
+        should_abort: 可选打断检测回调，返回 True 时立即中止编码
     """
     using_temp_encoder = False
     if is_opus and opus_encoder is None:
@@ -418,6 +445,10 @@ def pcm_to_data_stream(raw_data, is_opus=True, callback: Callable[[Any], Any] = 
 
     # 按帧处理所有音频数据（包括最后一帧可能补零）
     for i in range(0, len(raw_data), frame_size * 2):  # 16bit=2bytes/sample
+        if should_abort and should_abort():
+            if not using_temp_encoder and opus_encoder is not None and hasattr(opus_encoder, "reset_state"):
+                opus_encoder.reset_state()
+            return
         # 获取当前帧的二进制数据
         chunk = raw_data[i : i + frame_size * 2]
 

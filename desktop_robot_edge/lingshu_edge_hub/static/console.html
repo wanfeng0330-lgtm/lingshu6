@@ -761,7 +761,7 @@ function initSSE() {
     renderDdsdEvents(ev.total_ignored);
     toast(`🔇 已静默过滤旁白：「${(ev.text || '').slice(0, 18)}」`);
   });
-  es.addEventListener('rasc_upd', () => refreshOverview());
+  es.addEventListener('rasc_upd', () => scheduleOverviewRefresh(3000));
   es.addEventListener('ring_touch', (e) => {
     const ev = JSON.parse(e.data);
     toast(ev.msg || `💍 指环触控: ${ev.gesture}`);
@@ -847,7 +847,29 @@ function renderSafetyBanner() {
 }
 
 // ==================== OVERVIEW & CHAT ====================
+let _overviewInFlight = false;
+let _overviewLastAt = 0;
+let _overviewTimer = null;
+
+function scheduleOverviewRefresh(minGapMs = 3000) {
+  const now = Date.now();
+  const wait = Math.max(0, minGapMs - (now - _overviewLastAt));
+  if (_overviewTimer) return;
+  if (wait === 0 && !_overviewInFlight) {
+    refreshOverview();
+    return;
+  }
+  _overviewTimer = setTimeout(() => {
+    _overviewTimer = null;
+    refreshOverview();
+  }, Math.max(250, wait));
+}
+
 async function refreshOverview() {
+  if (_overviewInFlight) return;
+  _overviewInFlight = true;
+  _overviewLastAt = Date.now();
+  try {
   const d = await api('/api/console/settings');
   state = d;
   updateRingSos(d.ring_sos || {status: 'IDLE'});
@@ -898,7 +920,7 @@ async function refreshOverview() {
   document.getElementById('nav-dev-cnt').textContent = `${devs.length} 在线`;
   document.getElementById('kpi-esp-info').textContent = devs.length
     ? `${devs[0].device_id} (${devs[0].client_ip}) · ${devs[0].llm_model || ''}`
-    : '待命监听中，按 BOOT 键或喊 Hi,ESP 唤醒';
+    : '待命监听中，按 BOOT 键或喊 小灵小灵 唤醒';
   document.getElementById('dot-esp').className = 'dot ' + (devs.length ? 'on' : 'off');
   document.getElementById('side-esp-status').textContent = devs.length ? `在线 (${devs[0].client_ip})` : '待命监听中';
 
@@ -933,6 +955,9 @@ async function refreshOverview() {
     </div>`;
 
   renderAgentStudio(d.settings);
+  } finally {
+    _overviewInFlight = false;
+  }
 }
 
 function renderChatBubbleHtml(m) {

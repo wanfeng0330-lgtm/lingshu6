@@ -66,8 +66,14 @@ class OnlineDeviceRegistry:
             self._conns.pop(key, None)
 
     def get(self, device_id: str | None = None) -> Any | None:
-        if device_id:
-            return self._conns.get(_voice_id(device_id))
+        raw = (device_id or "").strip()
+        if raw and raw.lower() not in ("auto", "default", "*", "lingshu-v5-livingroom-01"):
+            return self._conns.get(_voice_id(raw))
+        if raw:
+            hit = self._conns.get(_voice_id(raw))
+            if hit is not None:
+                return hit
+        # 默认逻辑设备 ID 或未指定时，仅在单设备在线场景下路由到该设备
         return next(iter(self._conns.values())) if len(self._conns) == 1 else None
 
     def list_devices(self) -> list[dict[str, Any]]:
@@ -141,6 +147,39 @@ async def report_chat_event_async(
         logger.debug("上报聊天消息给 8002 失败（忽略）: %s", exc)
 
 
+async def report_ddsd_event_async(
+    text: str,
+    decision: str,
+    reason: str,
+    layer: str,
+    mode: str,
+    speaker_name: str = "",
+    rms: int = 0,
+    latency_ms: int = 0,
+) -> None:
+    """后台异步将 DDSD 静默拦截事件上报给 8002 智控台（零阻塞对话）。"""
+    clean = (text or "").strip()
+    if not clean:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=2.5, trust_env=False, headers=_edge_headers()) as client:
+            await client.post(
+                f"{EDGE_HUB_URL}/api/ddsd/event",
+                json={
+                    "text": clean,
+                    "decision": decision,
+                    "reason": reason,
+                    "layer": layer,
+                    "mode": mode,
+                    "speaker_name": speaker_name,
+                    "rms": int(rms),
+                    "latency_ms": int(latency_ms),
+                },
+            )
+    except Exception:
+        pass
+
+
 async def send_proactive_to_conn(
     conn: Any, text: str, halo_mode: str = "warm_white", *, allow_text_only: bool = False,
 ) -> dict[str, Any]:
@@ -152,7 +191,7 @@ async def send_proactive_to_conn(
     ready = getattr(tts, "tts_text_queue", None) is not None
     if not ready and not allow_text_only:
         return {"ok": False, "delivery_status": "tts_unavailable"}
-    if getattr(conn, "client_is_speaking", False):
+    if getattr(conn, "client_is_speaking", False) or getattr(conn, "is_playing_music", False):
         return {"ok": False, "delivery_status": "busy"}
 
     sid = uuid.uuid4().hex if ready else None
@@ -316,6 +355,8 @@ async def handle_hot_reload(request: Any) -> Any:
         ws_server.config["selected_module"] = new_cfg.get("selected_module", ws_server.config.get("selected_module", {}))
         ws_server.config["voiceprint"] = new_cfg.get("voiceprint", ws_server.config.get("voiceprint", {}))
         ws_server.config["Memory"] = new_cfg.get("Memory", ws_server.config.get("Memory", {}))
+        ws_server.config["Intent"] = new_cfg.get("Intent", ws_server.config.get("Intent", {}))
+        ws_server.config["ddsd"] = new_cfg.get("ddsd", ws_server.config.get("ddsd", {"mode": "standard"}))
 
         # 清理 PromptManager 的设备提示词缓存，防止返回旧 Prompt
         cache_manager.clear(CacheType.DEVICE_PROMPT)
@@ -340,12 +381,18 @@ async def handle_hot_reload(request: Any) -> Any:
                 conn.config["LLM"] = ws_server.config["LLM"]
                 conn.config["selected_module"] = ws_server.config["selected_module"]
                 conn.config["voiceprint"] = ws_server.config["voiceprint"]
+                conn.config["Intent"] = ws_server.config.get("Intent", conn.config.get("Intent", {}))
+                conn.config["ddsd"] = ws_server.config.get("ddsd", {"mode": "standard"})
                 if active_voice and getattr(conn, "tts", None) is not None and hasattr(conn.tts, "voice"):
                     conn.tts.voice = active_voice
                 if new_llm_instance is not None:
                     conn.llm = new_llm_instance
                     if getattr(conn, "memory", None) is not None and hasattr(conn.memory, "set_llm"):
                         conn.memory.set_llm(new_llm_instance)
+                    if getattr(conn, "intent", None) is not None and hasattr(conn.intent, "set_llm"):
+                        conn.intent.set_llm(new_llm_instance)
+                if getattr(conn, "intent", None) is not None and hasattr(conn.intent, "promot"):
+                    conn.intent.promot = ""
                 from core.utils.voiceprint_provider import refresh_connection_voiceprint
                 await asyncio.to_thread(refresh_connection_voiceprint, conn)
             # 仅刷新本地 8002 动态上下文（~8ms，不重新请求公网天气/IP定位防超时），并原地重建增强提示词！
@@ -379,6 +426,7 @@ async def handle_hot_reload(request: Any) -> Any:
             "active_voice": active_voice
             or ws_server.config.get("TTS", {}).get(sel_tts_final, {}).get("voice")
             or ws_server.config.get("TTS", {}).get("EdgeTTS", {}).get("voice"),
+            "ddsd_mode": (ws_server.config.get("ddsd") or {}).get("mode", "standard"),
             "prompt_length": prompt_len or len(ws_server.config.get("prompt", "")),
         }
     )

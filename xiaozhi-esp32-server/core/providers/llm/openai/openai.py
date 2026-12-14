@@ -42,8 +42,8 @@ class LLMProvider(LLMProviderBase):
             # 兼容旧的单一超时配置（整数或浮点数）
             custom_timeout = httpx.Timeout(timeout_config)
         else:
-            # 未配置或配置无效，使用默认值
-            custom_timeout = httpx.Timeout(300)
+            # 未配置或配置无效，使用面向实时语音交互的合理超时（避免 300s 僵死）
+            custom_timeout = httpx.Timeout(pool=5.0, connect=6.0, write=10.0, read=22.0)
 
         param_defaults = {
             "max_tokens": int,
@@ -76,7 +76,11 @@ class LLMProvider(LLMProviderBase):
             d in parsed_host
             for d in ("qianwenaiapi.com", "aliyuncs.com", "bigmodel.cn", "deepseek.com", "volces.com", "127.0.0.1", "localhost")
         )
-        http_client = httpx.Client(timeout=custom_timeout, trust_env=not bypass_proxy)
+        http_client = httpx.Client(
+            timeout=custom_timeout,
+            limits=httpx.Limits(max_keepalive_connections=6, keepalive_expiry=12.0),
+            trust_env=not bypass_proxy,
+        )
         self.client = openai.OpenAI(api_key=self.api_key, base_url=self.base_url, http_client=http_client)
 
     @staticmethod
@@ -94,7 +98,7 @@ class LLMProvider(LLMProviderBase):
         for disabled_domain, params in THINKING_DISABLED_DOMAINS.items():
             if disabled_domain in domain:
                 request_params.setdefault("extra_body", {}).update(params)
-                logger.bind(tag=TAG).info(f"为域名 {domain} 禁用思考模式，参数: {params}")
+                logger.bind(tag=TAG).debug(f"为域名 {domain} 禁用思考模式，参数: {params}")
                 break
 
     def response(self, session_id, dialogue, **kwargs):

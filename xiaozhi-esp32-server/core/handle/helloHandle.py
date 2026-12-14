@@ -86,8 +86,14 @@ async def checkWakeupWords(conn: "ConnectionHandler", text):
     if filtered_text not in conn.config.get("wakeup_words"):
         return False
 
+    if getattr(conn, "client_is_speaking", False):
+        from core.handle.abortHandle import handleAbortMessage
+
+        await handleAbortMessage(conn)
+
     conn.just_woken_up = True
     await send_tts_message(conn, "start")
+    conn.client_is_speaking = True
 
     # 获取当前音色
     voice = getattr(conn.tts, "voice", "default")

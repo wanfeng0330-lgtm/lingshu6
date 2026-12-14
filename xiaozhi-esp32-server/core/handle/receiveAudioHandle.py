@@ -26,16 +26,33 @@ async def handleAudioMessage(conn: "ConnectionHandler", pcm_frame):
         if not hasattr(conn, "vad_resume_task") or conn.vad_resume_task.done():
             conn.vad_resume_task = asyncio.create_task(resume_vad_detection(conn))
         return
-    # 借鉴 LiveKit min_interruption_duration：播报期需持续有效人声 >= 420ms 才触发服务端打断，避免咳嗽/轻响误掐断
-    # 放歌期间禁用纯 VAD 打断，严格等待 ASR 确认“小灵小灵”后再打断
-    if conn.client_is_speaking and conn.client_listen_mode != "manual" and not is_music_playing(conn):
+    # 借鉴 LiveKit min_interruption_duration：播报期需持续有效人声 >= 360ms 且单帧能量达标才触发服务端打断，
+    # 兼容硬件设备端 AEC（client_listen_mode == "realtime"）与服务端 AEC（client_aec == True），避免远场轻响误掐断。
+    # 放歌期间禁用纯 VAD 打断，严格等待 ASR 确认“小灵小灵”后再打断。
+    barge_in_capable = bool(conn.client_aec or conn.client_listen_mode == "realtime")
+    if (
+        conn.client_is_speaking
+        and conn.client_listen_mode != "manual"
+        and barge_in_capable
+        and not is_music_playing(conn)
+    ):
+        frame_voiced = False
         if have_voice:
+            from core.utils.ddsd_gate import compute_pcm_rms
+
+            frame_rms = compute_pcm_rms(pcm_frame) if pcm_frame else 0
+            # 单帧 RMS >= 130 过滤远场极弱底噪/呼吸声，保证近场正常开口打断灵敏可靠
+            frame_voiced = frame_rms >= 130
+        if frame_voiced:
             now_ms = time.time() * 1000
             start_ms = float(getattr(conn, "_barge_in_voice_start_ms", 0.0) or 0.0)
             if start_ms <= 0.0:
                 conn._barge_in_voice_start_ms = now_ms
-            elif conn.client_aec and (now_ms - start_ms) >= 420:
+            elif (now_ms - start_ms) >= 360:
                 conn._barge_in_voice_start_ms = 0.0
+                conn.logger.bind(tag=TAG).info(
+                    f"[Barge-In] 播报期检测到持续有效人声 (>=360ms, mode={conn.client_listen_mode})，立即打断当前播报"
+                )
                 await handleAbortMessage(conn)
         else:
             conn._barge_in_voice_start_ms = 0.0

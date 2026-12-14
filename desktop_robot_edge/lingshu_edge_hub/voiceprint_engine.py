@@ -192,7 +192,23 @@ class LocalVoiceprintEngine:
         self._save_store()
         return self._public_info(self.speakers[sid])
 
-    def identify(self, wav_bytes: bytes, candidate_ids: list[str] | None = None) -> dict[str, Any]:
+    def _configured_threshold(self) -> float:
+        try:
+            from .voice_config_manager import get_console_settings
+
+            val = float(get_console_settings().get("voiceprint_threshold", 0.36))
+            if 0.05 <= val <= 0.99:
+                return val
+        except Exception:
+            pass
+        return 0.36
+
+    def identify(
+        self,
+        wav_bytes: bytes,
+        candidate_ids: list[str] | None = None,
+        min_score: float | None = None,
+    ) -> dict[str, Any]:
         if not self.speakers:
             return {"speaker_id": "", "speaker_name": "", "score": 0.0, "matched": False, "reason": "no_speakers", "message": "尚未注册任何声纹"}
         try:
@@ -231,17 +247,22 @@ class LocalVoiceprintEngine:
         best_score = float(top1["score"])
         margin = round(best_score - float(scores[1]["score"]), 4) if len(scores) >= 2 else 1.0
 
-        # 多说话人防串人/防陌生人夹心护栏：若前两名分差过小 (<0.045) 且非极高置信度 (<0.72)，判为模糊/未知说话人
+        # 1. 相似度阈值护栏（与小智端 similarity_threshold 保持一致，默认 0.36）
+        # 2. 多说话人防串人/防陌生人夹心护栏：若前两名分差过小 (<0.045) 且非极高置信度 (<0.72)，判为模糊/未知说话人
+        threshold = float(min_score) if min_score is not None else self._configured_threshold()
         matched = True
         reason = "ok"
-        if len(scores) >= 2 and margin < 0.045 and best_score < 0.72:
+        if best_score < threshold:
+            matched = False
+            reason = f"below_threshold<{threshold:.2f}"
+        elif len(scores) >= 2 and margin < 0.045 and best_score < 0.72:
             matched = False
             reason = "ambiguous_margin"
 
         cand_brief = ", ".join(f"{c['name']}:{c['score']:.3f}" for c in scores[:3])
         logger.info(
-            "声纹比对 | dur=%.2fs | top1=%s(%.3f) | margin=%.3f | matched=%s(%s) | [%s]",
-            dur, top1["name"], best_score, margin, matched, reason, cand_brief,
+            "声纹比对 | dur=%.2fs | top1=%s(%.3f) | thr=%.2f | margin=%.3f | matched=%s(%s) | [%s]",
+            dur, top1["name"], best_score, threshold, margin, matched, reason, cand_brief,
         )
         return {
             "speaker_id": top1["speaker_id"] if matched else "",

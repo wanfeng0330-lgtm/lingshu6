@@ -87,8 +87,24 @@ async def _search_qwen(base_url: str, api_key: str, model_name: str, query: str)
         "search_options": {"forced_search": True, "search_strategy": "turbo"},
     }
     logger.bind(tag=TAG).debug(f"千问联网搜索请求 | URL: {url} | model={model_name} | query={query}")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=4.0), trust_env=False) as client:
-        response = await client.post(url, json=payload, headers=headers)
+    response = None
+    last_exc = None
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(25.0, connect=10.0),
+                trust_env=False,
+            ) as client:
+                response = await client.post(url, json=payload, headers=headers)
+            break
+        except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                logger.bind(tag=TAG).warning(f"千问联网搜索建连超时，立即重试一次: {exc}")
+                continue
+            raise
+    if response is None and last_exc is not None:
+        raise last_exc
 
     if response.status_code != 200:
         logger.bind(tag=TAG).error(
@@ -127,7 +143,7 @@ async def _search_metaso(api_key: str, query: str, max_results: int) -> str:
         "conciseSnippet": False,
     }
     logger.bind(tag=TAG).debug(f"秘塔搜索请求 | URL: {url} | payload: {payload}")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=3.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=8.0)) as client:
         response = await client.post(url, json=payload, headers=headers)
     data = response.json()
     logger.bind(tag=TAG).debug(f"秘塔搜索响应 | status: {response.status_code}")
@@ -164,7 +180,7 @@ async def _search_tavily(api_key: str, query: str, max_results: int) -> str:
         "include_answer": "advanced",
     }
     logger.bind(tag=TAG).debug(f"Tavily搜索请求 | URL: {url} | payload: {payload}")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=3.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=8.0)) as client:
         response = await client.post(url, json=payload, headers=headers)
     data = response.json()
     logger.bind(tag=TAG).debug(f"Tavily搜索响应 | status: {response.status_code} | data: {data}")
@@ -187,7 +203,7 @@ async def _search_serply(api_key: str, query: str, max_results: int) -> str:
     }
     params = {"q": query, "num": min(max_results, 10)}
     logger.bind(tag=TAG).debug(f"Serply搜索请求 | URL: {url} | params: {params}")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=3.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=8.0)) as client:
         response = await client.get(url, params=params, headers=headers)
     data = response.json()
     logger.bind(tag=TAG).debug(f"Serply搜索响应 | status: {response.status_code}")

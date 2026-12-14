@@ -160,6 +160,9 @@ async def play_local_music(
         _LAST_PLAYED_FILE = specific_file
         text = _get_random_play_prompt(specific_file)
         conn.tts.store_tts_text(conn.sentence_id, text)
+        # 标记当前处于音乐播放态：播放期间仅允许“小灵小灵”唤醒词打断，避免旁人聊天/人声误停音乐
+        conn.is_playing_music = True
+        conn._music_sentence_id = conn.sentence_id
 
         need_wrap = wrap_sentence or (conn.intent_type == "intent_llm")
         if need_wrap:
@@ -196,6 +199,8 @@ async def play_local_music(
             )
         return True
     except Exception as e:
+        conn.is_playing_music = False
+        conn._music_sentence_id = None
         conn.logger.bind(tag=TAG).error(f"播放音乐失败: {str(e)}\n{traceback.format_exc()}")
         return False
 

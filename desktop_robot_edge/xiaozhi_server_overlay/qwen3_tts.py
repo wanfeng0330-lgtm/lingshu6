@@ -113,7 +113,7 @@ class TTSProvider(TTSProviderBase):
     def _is_edge_voice(self, voice: str) -> bool:
         return (voice or "").startswith(("zh-", "en-", "ja-", "ko-"))
 
-    def _iter_qwen_pcm_chunks(self, text: str, voice: str):
+    def _iter_qwen_pcm_chunks(self, text: str, voice: str, should_abort: Callable[[], bool] | None = None):
         """流式拉取 Qwen3-TTS-Flash 24kHz 16-bit Mono PCM 数据块。"""
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -130,10 +130,14 @@ class TTSProvider(TTSProviderBase):
         }
         first_chunk = True
         with self._http_client.stream("POST", self.api_url, headers=headers, json=payload) as resp:
+            if should_abort and should_abort():
+                return
             if resp.status_code != 200:
                 body = resp.read().decode("utf-8", errors="ignore")[:240]
                 raise RuntimeError(f"Qwen3-TTS HTTP {resp.status_code}: {body}")
             for line in resp.iter_lines():
+                if should_abort and should_abort():
+                    return
                 if not line or not line.startswith("data:"):
                     continue
                 raw = line[5:].strip()
@@ -172,8 +176,19 @@ class TTSProvider(TTSProviderBase):
         except Exception:
             return await _once(None)
 
-    def _stream_edge_fallback(self, text: str, original_text: str, edge_voice: str, opus_handler) -> None:
+    def _stream_edge_fallback(
+        self,
+        text: str,
+        original_text: str,
+        edge_voice: str,
+        opus_handler,
+        should_abort: Callable[[], bool] | None = None,
+    ) -> None:
+        if should_abort and should_abort():
+            return
         audio_bytes = asyncio.run(self._edge_tts_mp3(text, edge_voice))
+        if should_abort and should_abort():
+            return
         if not audio_bytes:
             raise RuntimeError("EdgeTTS 返回空音频")
         self.tts_audio_queue.put(
@@ -186,10 +201,23 @@ class TTSProvider(TTSProviderBase):
             callback=opus_handler,
             sample_rate=self.conn.sample_rate,
             opus_encoder=self.opus_encoder,
+            should_abort=should_abort,
         )
 
     def to_tts_stream(self, text: str, opus_handler: Callable[[bytes], None] = None) -> None:
         """零转码 SSE 真流式推送：首包 ~0.55s 直出 ESP32-S3 喇叭，并支持瞬时打断。"""
+        my_sid = getattr(self, "current_sentence_id", None)
+
+        def _is_aborted() -> bool:
+            if getattr(self.conn, "client_abort", False):
+                return True
+            if my_sid is not None and getattr(self.conn, "sentence_id", None) != my_sid:
+                return True
+            return False
+
+        if _is_aborted():
+            return
+
         text = MarkdownCleaner.clean_markdown(text)
         if not text or not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", text):
             return
@@ -200,8 +228,15 @@ class TTSProvider(TTSProviderBase):
         voice = (self.voice or "Cherry").strip()
         if self._is_edge_voice(voice) or not self.api_key:
             try:
-                self._stream_edge_fallback(text, original_text, voice if self._is_edge_voice(voice) else self.fallback_edge_voice, opus_handler)
-                logger.bind(tag=TAG).info(f"EdgeTTS 语音生成成功({voice}): {original_text}")
+                self._stream_edge_fallback(
+                    text,
+                    original_text,
+                    voice if self._is_edge_voice(voice) else self.fallback_edge_voice,
+                    opus_handler,
+                    should_abort=_is_aborted,
+                )
+                if not _is_aborted():
+                    logger.bind(tag=TAG).info(f"EdgeTTS 语音生成成功({voice}): {original_text}")
             except Exception as exc:
                 logger.bind(tag=TAG).error(f"EdgeTTS 语音生成失败({voice}): {original_text}, 错误: {exc}")
             return
@@ -216,12 +251,16 @@ class TTSProvider(TTSProviderBase):
 
         try:
             for attempt in range(2):
+                if _is_aborted():
+                    if getattr(self, "opus_encoder", None) is not None:
+                        self.opus_encoder.reset_state()
+                    return
                 try:
-                    for pcm in self._iter_qwen_pcm_chunks(text, voice):
-                        if getattr(self.conn, "client_abort", False):
+                    for pcm in self._iter_qwen_pcm_chunks(text, voice, should_abort=_is_aborted):
+                        if _is_aborted():
                             if getattr(self, "opus_encoder", None) is not None:
                                 self.opus_encoder.reset_state()
-                            logger.bind(tag=TAG).info("检测到用户打断，立即中止 Qwen3-TTS 流式合成")
+                            logger.bind(tag=TAG).info("检测到用户打断/轮次切换，立即中止 Qwen3-TTS 流式合成")
                             return
 
                         if rem:
@@ -241,7 +280,7 @@ class TTSProvider(TTSProviderBase):
                         if not sent_header:
                             sent_header = True
                             self.tts_audio_queue.put(
-                                (SentenceType.FIRST, None, original_text, getattr(self, "current_sentence_id", None))
+                                (SentenceType.FIRST, None, original_text, my_sid)
                             )
                         if not first_audio_logged:
                             first_audio_logged = True
@@ -252,17 +291,21 @@ class TTSProvider(TTSProviderBase):
                         total_pcm += len(pcm)
                         self.opus_encoder.encode_pcm_to_opus_stream(pcm, False, opus_handler)
 
-                    if sent_header and not getattr(self.conn, "client_abort", False):
+                    if _is_aborted():
+                        if getattr(self, "opus_encoder", None) is not None:
+                            self.opus_encoder.reset_state()
+                        logger.bind(tag=TAG).info("检测到用户打断/轮次切换，丢弃旧 Qwen3-TTS 流式尾帧")
+                        return
+
+                    if sent_header:
                         self.opus_encoder.encode_pcm_to_opus_stream(b"", True, opus_handler)
                         logger.bind(tag=TAG).info(
                             f"Qwen3-TTS-Flash({voice}) 流式完成 {time.perf_counter() - t0:.2f}s ({total_pcm}B): {original_text}"
                         )
                         return
-                    elif not sent_header:
-                        raise RuntimeError("Qwen3-TTS 未返回有效音频帧")
-                    return
+                    raise RuntimeError("Qwen3-TTS 未返回有效音频帧")
                 except Exception as inner_exc:
-                    if attempt == 0 and not sent_header and not getattr(self.conn, "client_abort", False):
+                    if attempt == 0 and not sent_header and not _is_aborted():
                         logger.bind(tag=TAG).info(
                             f"Qwen3-TTS-Flash({voice}) 检测到长连接超时/断开，重建连接重试: {inner_exc}"
                         )
@@ -274,12 +317,16 @@ class TTSProvider(TTSProviderBase):
                         continue
                     raise
         except Exception as exc:
+            if _is_aborted():
+                return
             logger.bind(tag=TAG).warning(
                 f"Qwen3-TTS-Flash({voice}) 合成异常，自动切换 EdgeTTS 兜底: {exc}"
             )
-            if not getattr(self.conn, "client_abort", False):
+            if not _is_aborted():
                 try:
-                    self._stream_edge_fallback(text, original_text, self.fallback_edge_voice, opus_handler)
+                    self._stream_edge_fallback(
+                        text, original_text, self.fallback_edge_voice, opus_handler, should_abort=_is_aborted
+                    )
                 except Exception as exc2:
                     logger.bind(tag=TAG).error(f"EdgeTTS 兜底亦失败: {exc2}")
 

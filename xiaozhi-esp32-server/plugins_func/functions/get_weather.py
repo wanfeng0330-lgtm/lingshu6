@@ -199,13 +199,13 @@ WEATHER_CODE_MAP = {
 }
 
 
-async def _http_get_with_fallback(url: str, timeout_s: float = 6.0) -> Optional[httpx.Response]:
+async def _http_get_with_fallback(url: str, timeout_s: float = 8.0) -> Optional[httpx.Response]:
     """先直连 (trust_env=False) 获取数据，失败再降级走环境代理 (trust_env=True)。"""
     last_err = None
     for trust_env in (False, True):
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(timeout_s, connect=3.0),
+                timeout=httpx.Timeout(timeout_s, connect=6.0),
                 follow_redirects=True,
                 trust_env=trust_env,
             ) as client:

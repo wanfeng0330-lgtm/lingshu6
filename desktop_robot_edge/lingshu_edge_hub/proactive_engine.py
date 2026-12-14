@@ -641,7 +641,12 @@ class ProactiveCareEngine:
 
         # 长期记忆
         mem_text = memory_bridge.format_for_context(max_items=10)
-        xz_mem = (memory_bridge.get_xiaozhi_session_memory() or {}).get("summary") or ""
+        xz_raw = memory_bridge.get_xiaozhi_session_memory() or {}
+        if isinstance(xz_raw, dict):
+            xz_parts = [str(v).strip() for v in xz_raw.values() if v and str(v).strip()]
+            xz_mem = " ".join(xz_parts)
+        else:
+            xz_mem = str(xz_raw).strip()
         if xz_mem:
             mem_text = f"{mem_text}\n[近期聊天印象] {xz_mem[:260]}"
 
@@ -807,8 +812,7 @@ class ProactiveCareEngine:
             speech = f"早上好呀！{ctx['weather']['summary']}，出门记得添减衣服。{news_bit}有啥需要随时叫我！"
             topic = "晨间简报"
 
-        self._set_pref("morning_last_date", today)
-        return await self._deliver_proactive(
+        res = await self._deliver_proactive(
             trigger_kind="morning_briefing",
             category="morning_briefing",
             topic=topic,
@@ -816,6 +820,10 @@ class ProactiveCareEngine:
             halo_mode="warm_white",
             bypass_cooldown=True,
         )
+        # 若自动晨间播报时设备正忙（正在对话/放歌），暂不锁死当日标记，留待 30s 后空闲再补播
+        if force or res.get("delivery_status") != "busy":
+            self._set_pref("morning_last_date", today)
+        return res
 
     # ------------------------------------------------------------------
     # 场景 2：久坐 / 长时间静坐主动发起聊天（新闻 + 记忆 + 起身喝水）
@@ -1014,6 +1022,10 @@ class ProactiveCareEngine:
                     halo_mode="amber" if is_urgent else "warm_white",
                     bypass_cooldown=True,
                 )
+                if res.get("delivery_status") == "busy":
+                    # 设备正忙（对话或放歌中）：保留待播状态，30s 后空闲时自动补播，避免漏掉吃药/重要提醒
+                    results.append(res)
+                    continue
                 with self._conn() as conn:
                     disable_after = 1 if (r["repeat_type"] == "once" and not r["require_ack"]) else 0
                     conn.execute(

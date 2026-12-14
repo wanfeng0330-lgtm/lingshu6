@@ -1188,8 +1188,14 @@ async def console_voice_preview(req: VoicePreviewIn) -> Response:
 # ==============================================================================
 # 8. 原有雷达 / QRing / SOS / 外设 / 模拟演示接口（完整保留 + SSE 推送）
 # ==============================================================================
+_last_radar_sse_sig: tuple[Any, ...] | None = None
+_last_radar_sse_mono: float = 0.0
+_last_radar_sse_dist: int = -1
+
+
 @app.post("/api/radar/event", tags=["感知与安全"])
 async def ingest_radar_event(evt: RadarEventIn, request: Request) -> dict[str, Any]:
+    global _last_radar_sse_sig, _last_radar_sse_mono, _last_radar_sse_dist
     if request.client and request.client.host:
         set_esp32_s3_ip(request.client.host)
     was_present = state_store.radar.presence
@@ -1224,7 +1230,14 @@ async def ingest_radar_event(evt: RadarEventIn, request: Request) -> dict[str, A
         )
     )
 
-    event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
+    now_m = time.monotonic()
+    cur_sig = (rasc.level, rasc.code, bool(evt.presence), int(evt.sedentary_minutes), bool(evt.sensor_ok))
+    dist_jumped = _last_radar_sse_dist < 0 or abs(int(evt.distance_cm) - _last_radar_sse_dist) >= 15
+    if cur_sig != _last_radar_sse_sig or dist_jumped or (now_m - _last_radar_sse_mono) >= 10.0:
+        _last_radar_sse_sig = cur_sig
+        _last_radar_sse_mono = now_m
+        _last_radar_sse_dist = int(evt.distance_cm)
+        event_bus.publish("rasc_upd", {"rasc": rasc.__dict__})
     return {
         "accepted": True,
         "should_wake_screen": evt.presence and evt.distance_cm <= edge_settings.radar_wake_cm,

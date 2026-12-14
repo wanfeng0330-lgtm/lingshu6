@@ -1168,7 +1168,7 @@ class ConnectionHandler:
         emotion_flag = True
         try:
             for response in llm_responses:
-                if self.client_abort:
+                if self.client_abort or (current_sentence_id and current_sentence_id != self.sentence_id):
                     break
                 if self.intent_type == "function_call" and functions is not None:
                     content, tools_call = response
@@ -1384,6 +1384,10 @@ class ConnectionHandler:
                 # 统一处理工具调用结果
                 if tool_results:
                     self._handle_function_result(tool_results, depth=depth, streamed_text=streamed_text)
+
+        # 若本轮已被新打断覆盖，不再写入对话历史或推 LAST，彻底杜绝旧线程污染新轮次
+        if self.client_abort or (current_sentence_id and current_sentence_id != self.sentence_id):
+            return False
 
         # 存储对话内容
         if len(response_message) > 0:

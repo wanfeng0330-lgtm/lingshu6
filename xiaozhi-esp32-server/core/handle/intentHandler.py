@@ -283,8 +283,11 @@ async def process_intent_result(
     if function_name == "result_for_context":
         await send_stt_message(conn, original_text)
         conn.client_abort = False
+        my_sentence_id = conn.sentence_id
 
         def process_context_result():
+            if conn.client_abort or conn.sentence_id != my_sentence_id:
+                return
             conn.dialogue.put(Message(role="user", content=original_text))
             from core.utils.current_time import get_current_time_info
             from core.utils.cache.manager import cache_manager, CacheType
@@ -318,8 +321,8 @@ async def process_intent_result(
             except Exception as e:
                 conn.logger.bind(tag=TAG).error(f"LLM生成回复失败: {e}")
                 response = None
-            if response:
-                speak_txt(conn, response)
+            if response and not conn.client_abort and conn.sentence_id == my_sentence_id:
+                speak_txt(conn, response, sentence_id=my_sentence_id)
 
         conn.executor.submit(process_context_result)
         return True
@@ -341,9 +344,12 @@ async def process_intent_result(
     }
     await send_stt_message(conn, original_text)
     conn.client_abort = False
+    my_sentence_id = conn.sentence_id
     enqueue_tool_report(conn, function_name, function_args)
 
     def process_function_call():
+        if conn.client_abort or conn.sentence_id != my_sentence_id:
+            return
         conn.dialogue.put(Message(role="user", content=original_text))
         tool_call_timeout = int(conn.config.get("tool_call_timeout", 30))
         try:
@@ -359,7 +365,7 @@ async def process_intent_result(
                 response="工具调用超时，请一会再试下哈",
             )
 
-        if not result:
+        if not result or conn.client_abort or conn.sentence_id != my_sentence_id:
             return
 
         enqueue_tool_report(
@@ -371,7 +377,7 @@ async def process_intent_result(
         )
         if result.action == Action.RESPONSE:
             if result.response:
-                speak_txt(conn, result.response)
+                speak_txt(conn, result.response, sentence_id=my_sentence_id)
         elif result.action == Action.REQLLM:
             text = result.result
             conn.dialogue.put(Message(role="tool", content=text))
@@ -383,38 +389,58 @@ async def process_intent_result(
             except Exception as e:
                 conn.logger.bind(tag=TAG).error(f"LLM生成回复失败: {e}")
                 llm_result = text
-            speak_txt(conn, llm_result or text)
+            if not conn.client_abort and conn.sentence_id == my_sentence_id:
+                speak_txt(conn, llm_result or text, sentence_id=my_sentence_id)
         elif result.action in (Action.NOTFOUND, Action.ERROR):
             txt = result.response if result.response else result.result
             if txt:
-                speak_txt(conn, txt)
+                speak_txt(conn, txt, sentence_id=my_sentence_id)
         elif function_name == "play_music":
             if result.response:
                 conn.dialogue.put(Message(role="assistant", content=result.response))
+                _report_assistant_reply(conn, result.response)
         else:
             txt = result.response if result.response is not None else result.result
             if txt:
-                speak_txt(conn, txt)
+                speak_txt(conn, txt, sentence_id=my_sentence_id)
 
     conn.executor.submit(process_function_call)
     return True
 
 
-def speak_txt(conn: "ConnectionHandler", text: str):
-    conn.tts.store_tts_text(conn.sentence_id, text)
+def _report_assistant_reply(conn: "ConnectionHandler", text: str) -> None:
+    if not text or not getattr(conn, "loop", None):
+        return
+    try:
+        from core.lingshu_proactive import report_chat_event_async
+
+        asyncio.run_coroutine_threadsafe(
+            report_chat_event_async("assistant", text, "灵枢智护", getattr(conn, "device_id", "") or ""),
+            conn.loop,
+        )
+    except Exception:
+        pass
+
+
+def speak_txt(conn: "ConnectionHandler", text: str, sentence_id: str | None = None):
+    target_sid = sentence_id or conn.sentence_id
+    if conn.client_abort or (target_sid and target_sid != conn.sentence_id):
+        return
+    conn.tts.store_tts_text(target_sid, text)
     conn.tts.tts_text_queue.put(
         TTSMessageDTO(
-            sentence_id=conn.sentence_id,
+            sentence_id=target_sid,
             sentence_type=SentenceType.FIRST,
             content_type=ContentType.ACTION,
         )
     )
-    conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text)
+    conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text, sentence_id=target_sid)
     conn.tts.tts_text_queue.put(
         TTSMessageDTO(
-            sentence_id=conn.sentence_id,
+            sentence_id=target_sid,
             sentence_type=SentenceType.LAST,
             content_type=ContentType.ACTION,
         )
     )
     conn.dialogue.put(Message(role="assistant", content=text))
+    _report_assistant_reply(conn, text)

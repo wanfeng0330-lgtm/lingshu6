@@ -116,8 +116,14 @@ class TTSProviderBase(ABC):
         )
 
     def handle_opus(self, opus_data: bytes):
+        cur_sid = getattr(self, "current_sentence_id", None)
+        if self.conn is not None and (
+            getattr(self.conn, "client_abort", False)
+            or (cur_sid is not None and cur_sid != getattr(self.conn, "sentence_id", None))
+        ):
+            return
         logger.bind(tag=TAG).debug(f"推送数据到队列里面帧数～～ {len(opus_data)}")
-        self.tts_audio_queue.put((SentenceType.MIDDLE, opus_data, None, getattr(self, 'current_sentence_id', None)))
+        self.tts_audio_queue.put((SentenceType.MIDDLE, opus_data, None, cur_sid))
 
     def handle_audio_file(self, file_audio: bytes, text):
         self.before_stop_play_files.append((file_audio, text))
@@ -268,16 +274,30 @@ class TTSProviderBase(ABC):
         pass
 
     def audio_to_pcm_data_stream(
-        self, audio_file_path, callback: Callable[[Any], Any] = None
+        self, audio_file_path, callback: Callable[[Any], Any] = None, should_abort: Callable[[], bool] | None = None
     ):
         """音频文件转换为PCM编码"""
-        return audio_to_data_stream(audio_file_path, is_opus=False, callback=callback, sample_rate=self.conn.sample_rate, opus_encoder=None)
+        return audio_to_data_stream(
+            audio_file_path,
+            is_opus=False,
+            callback=callback,
+            sample_rate=self.conn.sample_rate,
+            opus_encoder=None,
+            should_abort=should_abort,
+        )
 
     def audio_to_opus_data_stream(
-        self, audio_file_path, callback: Callable[[Any], Any] = None
+        self, audio_file_path, callback: Callable[[Any], Any] = None, should_abort: Callable[[], bool] | None = None
     ):
         """音频文件转换为Opus编码"""
-        return audio_to_data_stream(audio_file_path, is_opus=True, callback=callback, sample_rate=self.conn.sample_rate, opus_encoder=self.opus_encoder)
+        return audio_to_data_stream(
+            audio_file_path,
+            is_opus=True,
+            callback=callback,
+            sample_rate=self.conn.sample_rate,
+            opus_encoder=self.opus_encoder,
+            should_abort=should_abort,
+        )
 
     def tts_one_sentence(
         self,
@@ -402,9 +422,10 @@ class TTSProviderBase(ABC):
                         )
                 if message.sentence_type == SentenceType.LAST:
                     self._process_remaining_text_stream(opus_handler=self.handle_opus)
-                    self.tts_audio_queue.put(
-                        (message.sentence_type, [], message.content_detail, message.sentence_id)
-                    )
+                    if not self.conn.client_abort and message.sentence_id == self.conn.sentence_id:
+                        self.tts_audio_queue.put(
+                            (message.sentence_type, [], message.content_detail, message.sentence_id)
+                        )
 
             except queue.Empty:
                 continue
@@ -433,8 +454,8 @@ class TTSProviderBase(ABC):
                         break
                     continue
 
-                if self.conn.client_abort:
-                    logger.bind(tag=TAG).debug("收到打断信号，跳过当前音频数据")
+                if self.conn.client_abort or (sentence_id is not None and sentence_id != self.conn.sentence_id):
+                    logger.bind(tag=TAG).debug("收到打断信号或旧轮次残留音频，跳过当前音频数据")
                     enqueue_text, enqueue_audio = None, []
                     continue
 
@@ -562,18 +583,29 @@ class TTSProviderBase(ABC):
             else self.punctuations
         )
 
-        # 取每种标点最后出现位置的最早者作为切分点（与逐个 rfind 再取最小值等价）
+        # 取每种标点最后出现位置并按索引升序检查：
+        # 首句遇到弱停顿标点（，,、~）且前面正文不足 6 字（如“哎，”“哎哟，”“得嘞，”）时跳过该短逗号，
+        # 往后寻找下一个达标逗号或强句末标点，避免单发 1~3 字语气词造成额外 1.5s HTTP 延迟与生硬停顿
         last_seen = {}
         for i, ch in enumerate(current_text):
             if ch in punctuations_to_use:
                 last_seen[ch] = i
-        last_punct_pos = min(last_seen.values(), default=-1)
 
+        weak_puncts = ("，", ",", "、", "~")
         cut_pos = -1
-        if last_punct_pos != -1:
-            cut_pos = self._quote_safe_cut(
-                current_text, last_punct_pos, punctuations_to_use
-            )
+        for pos in sorted(last_seen.values()):
+            cand = self._quote_safe_cut(current_text, pos, punctuations_to_use)
+            if cand == -1:
+                continue
+            if self.is_first_sentence and current_text[cand] in weak_puncts:
+                cand_clean = textUtils.get_string_no_punctuation_or_emoji(
+                    current_text[: cand + 1]
+                )
+                if len(cand_clean) < 6:
+                    continue
+            cut_pos = cand
+            break
+
         if cut_pos != -1:
             segment_text_raw = current_text[: cut_pos + 1]
             segment_text = textUtils.get_string_no_punctuation_or_emoji(
@@ -581,7 +613,7 @@ class TTSProviderBase(ABC):
             )
             self.processed_chars += len(segment_text_raw)  # 更新已处理字符位置
 
-            # 如果是第一句话，在找到第一个逗号后，将标志设置为False
+            # 如果是第一句话，在找到第一个达标切分点后，将标志设置为False
             if self.is_first_sentence:
                 self.is_first_sentence = False
 
@@ -602,12 +634,25 @@ class TTSProviderBase(ABC):
             tts_file: 音频文件路径
             callback: 文件处理函数
         """
+        my_sid = getattr(self, "current_sentence_id", None)
+
+        def _should_abort() -> bool:
+            if self.conn is None:
+                return False
+            if getattr(self.conn, "client_abort", False):
+                return True
+            if my_sid is not None and my_sid != getattr(self.conn, "sentence_id", None):
+                return True
+            return False
+
+        if _should_abort():
+            return
         if tts_file.endswith(".p3"):
             p3.decode_opus_from_file_stream(tts_file, callback=callback)
         elif self.conn.audio_format == "pcm":
-            self.audio_to_pcm_data_stream(tts_file, callback=callback)
+            self.audio_to_pcm_data_stream(tts_file, callback=callback, should_abort=_should_abort)
         else:
-            self.audio_to_opus_data_stream(tts_file, callback=callback)
+            self.audio_to_opus_data_stream(tts_file, callback=callback, should_abort=_should_abort)
 
         if (
             self.delete_audio_file
