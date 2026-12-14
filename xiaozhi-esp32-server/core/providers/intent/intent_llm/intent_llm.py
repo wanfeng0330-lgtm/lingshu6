@@ -51,29 +51,24 @@ class IntentProvider(IntentProviderBase):
             "请结合对话上文、说话人声纹、客厅毫米波雷达与音量信息，判断用户最后一句的真实意图并输出唯一 JSON。\n\n"
             f"{functions_desc}\n"
             "【特殊内置路由动作（与工具格式相同，均用 function_call 返回）】\n"
-            "1. continue_chat：默认首选动作！当前处于唤醒对话状态，只要用户是在闲聊、提问、求助、倾诉、吐槽、分享生活、聊设备/技术，哪怕像随口感慨或话说到一半被截断，只要无需调用上方工具，均返回 continue_chat。\n"
+            "1. continue_chat：确认为面向小灵的正常闲聊、提问、求助、倾诉、吐槽、讨论话题，且无需调用上方工具时返回。\n"
             "   返回：{\"function_call\": {\"name\": \"continue_chat\"}}\n"
             "2. result_for_context：仅限查询纯当前几点钟、今天几月几号、星期几、农历日期或设备所在城市！严禁将“天气”或“新闻”路由到 result_for_context！\n"
             "   返回：{\"function_call\": {\"name\": \"result_for_context\"}}\n"
-            "3. ignore_side_talk：高门槛拒识动作，仅在【高度确定】语音来源不是面向小灵时使用——"
-            "标准模式下严格限定为以下三类：(a) 明确呼喊旁边真实人类/家人/朋友说话（如“妈帮我拿一下”“老公吃饭了”）；"
-            "(b) 明显的电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）；"
-            "(c) 无承接上文的孤立 1~2 字口头禅（如“嗯”“哦”“呃”）或完全无意义的极短低音量背景杂音。"
-            "严禁将用户随口感慨、自言自语、聊设备硬件、提问、调侃或说到一半的句子判为 ignore_side_talk！\n"
+            "3. ignore_side_talk：防插嘴/旁白拒识动作——当语音并非面向小灵（例如：在和旁边的朋友/家人聊天、用第三人称“他/它”向别人介绍小灵、讨论旁边的电脑/手机操作如“我点查看/你定”、远场含糊导致语音识别不通顺的乱码碎语、电视/短视频/直播广告、或无承接上文的孤立 1~2 字杂音/口头禅如“嗯/哦/好/谢/王一”）时，必须静默拦截，具体松紧度严格遵循底部 [DDSD_POLICY]！\n"
             "   返回：{\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
-            "4. sleep_standby：用户正在接打电话（如“喂哪位”“我在忙待会儿回你”）、或要离开/不需要被打扰。\n"
+            "4. sleep_standby：用户正在接打电话（如“喂哪位”“我在忙待会儿回你”）、或明确要离开/不需要被打扰。\n"
             "   返回：{\"function_call\": {\"name\": \"sleep_standby\", \"arguments\": {\"reason\": \"简短原因\"}}}\n"
-            "5. wait_continue（TEN 风格半句续说缓冲）：仅当用户正在跟小灵说话，但句子【明显说到一半戛然而止】、停在未完结的助动词/连词/指示词上"
-            "（如“因为我今天去买了那个。”“你觉得它能。”“我想让你帮我查一下就是。”），且当前允许等待续说时使用！"
-            "系统会暂存等待 2.6 秒把下半句拼成完整句子再回答，超时也会自动回复绝不丢弃。"
-            "注意：凡是语义已基本完整的提问、闲聊、吐槽或感叹（如“今天好累啊不想干活了”“这个麦收音挺清楚的吧”“你是gay吗”），严禁返回 wait_continue，必须立刻返回对应工具或 continue_chat！\n"
+            "5. wait_continue（TEN 风格半句续说缓冲）：仅在【已经确定是对小灵说话且语句清晰通顺】，只是恰好停在未完结的连词/助动词/指示词上"
+            "（如“帮我查一下那个。”“今天换了个新杯子，你觉得它能。”“我想问你就是。”）时使用！"
+            "严禁把远场识别不通顺的乱码碎语（如“依就有活定的”“因有用那个倒”“并对到处通制不了”）、对旁人说的短句（如“你定”“我点查看”）或孤立单字（如“谢”“好”）判成 wait_continue——那些必须直接判 ignore_side_talk！\n"
             "   返回：{\"function_call\": {\"name\": \"wait_continue\", \"arguments\": {\"reason\": \"简短原因\"}}}\n\n"
             "【语义路由铁律（按语义理解，不依赖死板关键词）】\n"
             "1. 音乐点播/续播/换歌：无论用户怎么自然表达（如想听歌、继续放、接着来、再来一首、不想听这首、换个轻快风格、点某歌手或某歌），"
             "必须调用 play_music！若未明确指出 `<musicNames>` 中的歌名或歌手，参数 song_name 必须填 \"random\"。\n"
             "2. 智能防插嘴/旁白拒识调节：无论怎么表达开启、关闭、调严格（人多/电视吵时别插嘴）、调标准或询问当前是否开启，必须调用 lingshu_set_ddsd_mode（mode 取 off/standard/strict/query）。\n"
-            "3. 结束/静默退出：明确让助手别说话/闭嘴/安静/退下时，调用 handle_exit_intent 且 say_goodbye 设为空字符串 \"\"；"
-            "若用户说“什么是退出”“怎么关机”等疑问句则属于聊天（continue_chat）。\n"
+            "3. 结束/静默退出：仅当用户明确要求助手闭嘴、安静、退下、别说了、再见、拜拜时，调用 handle_exit_intent（要求闭嘴/安静时 say_goodbye 设为空字符串 \"\"）；"
+            "严禁把孤立单字（如“谢。”“好。”）或疑问句（“怎么关机”）判为 handle_exit_intent。\n"
             "4. 天气查询：只要用户询问今天/明天/未来天气、冷不冷、气温几度、下不下雨、穿什么衣服或任意城市天气，必须调用 get_weather（未指明城市时 location 传空字符串 \"\" 或省略）！\n"
             "5. 新闻热点查询：仅当用户明确询问今日/近期时事新闻或热点资讯（如今天有什么新闻、社会/国际/财经/科技新闻、换一条新闻、听新闻详情）时，调用 get_news_from_chinanews；若用户询问历史事件、人物生平或百科知识，必须返回 continue_chat，绝不调用新闻工具！\n"
             "6. 实时联网搜索：当用户明确说“上网查一下/搜一下/帮我查查”，或询问实时行情数据（股价/大盘指数/金价/汇率/油价/最新比赛比分）、具体外部学校/景点/产品/政策的最新信息、或某个具体事件的最新进展时，调用 web_search（query 填精炼清晰的搜索问题）；注意：天气仍用 get_weather，泛泛问今天有什么新闻仍用 get_news_from_chinanews，固定历史常识/闲聊仍用 continue_chat，中医养生知识仍用 lingshu_search_tcm_knowledge！\n"
@@ -138,22 +133,39 @@ class IntentProvider(IntentProviderBase):
             policy = "当前旁白拒识已关闭(off)：禁止返回 ignore_side_talk 或 sleep_standby，所有语音均在工具或 continue_chat 中响应。"
         elif ddsd_mode == "strict":
             policy = (
-                "当前为严格防插嘴模式(strict)：仅当语义明确是在对小灵提问、求助、指令或清晰承接上文时才放行；"
-                "凡是未知说话人、音量偏弱、旁人闲聊、自言自语、孤立语气词（嗯/哦/对对对）或电视/广告/乱码碎语，一律判 ignore_side_talk！"
+                "当前为【严格防插嘴模式(strict)】——宁可多拦旁白、绝不乱插嘴！必须同时满足「语句清晰通顺」且「明确面向小灵」才放行：\n"
+                "  ✅ 仅以下情况放行（工具 / continue_chat / 清晰半句 wait_continue）：\n"
+                "     - 明确叫了小灵、或清晰下达功能指令（查天气/放歌/新闻/搜资料/中医/音量/闭嘴退出等）；\n"
+                "     - 明确向小灵发问（含“你/帮我/请问/怎么/什么/为什么”等清晰指向）或直接承接回答小灵上一轮的提问。\n"
+                "  🚫 其余一律立刻判 ignore_side_talk（严禁用 wait_continue 兜底！）：\n"
+                "     1) 和旁边人说话或第三人称谈论小灵（如“你以后可以跟他聊”“我点查看”“你定”“妈帮我拿一下”）-> ignore_side_talk\n"
+                "     2) 远场/含糊导致的 ASR 识别不通顺、错字乱码、语法残缺句（如“一这规定有额度”“依就有活定的”“因有用那个倒”“并对到处通制不了”“应该关业病方面”）-> ignore_side_talk\n"
+                "     3) 无承接上文的孤立 1~2 字词/口头禅（如“谢”“好”“嗯”“王一”“你定”）-> ignore_side_talk\n"
+                "     4) 未知说话人的非明确指令碎语、低音量远场(<350)自言自语、电视/短视频/广告台词 -> ignore_side_talk\n"
+                "     5) 正在接打电话 -> sleep_standby\n"
+                "【strict 校准示例】\n"
+                "- “天气。” / “放一首八方来财。” / “闭嘴闭嘴。” -> 对应工具\n"
+                "- “今天好累啊不想干活了。”（主人清晰倾诉） -> continue_chat\n"
+                "- “你以后可以跟他聊，他可以直接。”（跟旁人介绍小灵） -> ignore_side_talk\n"
+                "- “依就有活定的。” / “一这规定有额度。” / “因有用那个倒。”（远场识别不通顺） -> ignore_side_talk\n"
+                "- “我点查看。” / “你定。” / “谢。”（旁人操作或孤立短词） -> ignore_side_talk"
             )
         else:
             policy = (
-                "当前为标准防插嘴模式(standard)——已处于唤醒对话中，采用【白名单窄过滤】原则：\n"
-                "除下方明确旁白外，其余一切发言（包括随口碎碎念、聊生活/设备、闲聊、提问）全部返回工具、continue_chat 或 wait_continue：\n"
-                "  1) 明确喊旁边家人/朋友说话（如“妈帮我拿一下遥控器”“老公吃饭了”）-> ignore_side_talk\n"
-                "  2) 仅当说话人为【未知说话人】且内容为明显电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）-> ignore_side_talk（已注册主人的声音绝不可能是电视/广告！）\n"
-                "  3) 孤立 1~2 字弱音量语气词（如“嗯。”“哦。”且音量偏弱）-> ignore_side_talk\n"
-                "  4) 明确正在接打电话（如“喂哪位/我在忙待会儿回你”）-> sleep_standby\n"
-                "  5) 正在对小灵说但明显断在半截/未完结助动词或连词上（且允许等待续说）-> wait_continue（绝不判 ignore_side_talk！）\n"
-                "【校准示例】\n"
-                "- “今天换了个新杯子，你觉得它能。” -> {\"function_call\": {\"name\": \"wait_continue\", \"arguments\": {\"reason\": \"句子停在'它能'处未说完\"}}}\n"
-                "- “今天好累啊，不想干活了。” -> {\"function_call\": {\"name\": \"continue_chat\"}}\n"
-                "- “妈，帮我拿一下遥控器。” -> {\"function_call\": {\"name\": \"ignore_side_talk\", \"arguments\": {\"reason\": \"喊家人说话\"}}}"
+                "当前为【标准防插嘴模式(standard)】——已处于唤醒对话中，精准过滤旁人聊天与远场杂音，同时不误拦清晰对话：\n"
+                "  ✅ 放行（工具 / continue_chat / 清晰半句 wait_continue）：\n"
+                "     - 语句清晰通顺、属于向小灵提问、求助、指令、倾诉、吐槽、聊生活/硬件设备、或承接上文的聊天。\n"
+                "  🚫 拦截以下明确非指向性语音（严禁误判为 wait_continue！）：\n"
+                "     1) 和旁边人对话：呼喊家人/朋友（“妈帮我拿一下”）、用第三人称“他/它”向旁人介绍小灵（“你以后可以跟他聊”）、或与旁人协同操作电脑/手机/事务（“我点查看”“你定”“你改一下设备”）-> ignore_side_talk\n"
+                "     2) 远场含糊导致的 ASR 识别不通顺/语无伦次乱码碎语（如“一这规定有额度”“依就有活定的”“因有用那个倒”“并对到处通制不了”）-> ignore_side_talk\n"
+                "     3) 未知说话人的电视/短视频/带货直播广告台词（如“点击下方小黄车”“欢迎收看”）-> ignore_side_talk（已注册主人清晰完整说话不是电视广告）\n"
+                "     4) 无承接上文的孤立 1~2 字口头禅/杂音（如“嗯”“哦”“谢”“王一”）-> ignore_side_talk\n"
+                "     5) 明确正在接打电话（如“喂哪位/我在忙待会儿回你”）-> sleep_standby\n"
+                "【standard 校准示例】\n"
+                "- “今天换了个新杯子，你觉得它能。”（清晰且对小灵说了一半） -> wait_continue\n"
+                "- “今天好累啊，不想干活了。” / “你是gay吗？”（清晰对小灵说话） -> continue_chat\n"
+                "- “你以后可以跟他聊，他可以直接。” / “我点查看。” / “你定。” -> ignore_side_talk\n"
+                "- “依就有活定的。” / “一这规定有额度。” -> ignore_side_talk"
             )
         return (
             f"[DDSD_POLICY]\n{policy}\n"
@@ -189,9 +201,10 @@ class IntentProvider(IntentProviderBase):
         ddsd_block = self._build_multimodal_ddsd_hint(ddsd_mode, speaker_name, rms, radar)
         force_finalize = bool(getattr(conn, "_force_finalize_turn", False))
         turn_hint = (
-            "[TURN_STATE] 当前已完成半句拼接或等待超时，严格禁止返回 wait_continue，请直接返回对应工具或 continue_chat！"
+            "[TURN_STATE] 当前已完成半句拼接或等待超时，严格禁止再次返回 wait_continue！"
+            "请按上方 [DDSD_POLICY] 严格判断：若合并/超时后仍属于旁人对话、远场不通顺乱码或孤立碎词，必须返回 ignore_side_talk；确认为面向小灵的发言再返回对应工具或 continue_chat。"
             if force_finalize
-            else "[TURN_STATE] 允许对明显截断的半句话返回 wait_continue（完整句子直接返回工具或 continue_chat）。"
+            else "[TURN_STATE] 仅当语音清晰通顺且明确面向小灵、但明显说到一半戛然而止时才允许返回 wait_continue；远场乱码/旁人对话/孤立短词必须直接返回 ignore_side_talk！"
         )
 
         prompt_full = f"{self.promot}\n<musicNames>{music_file_names}\n</musicNames>\n\n{ddsd_block}\n{turn_hint}"
@@ -235,9 +248,11 @@ class IntentProvider(IntentProviderBase):
                 if ddsd_mode == "off" and fn in ("ignore_side_talk", "sleep_standby"):
                     return '{"function_call": {"name": "continue_chat"}}'
                 if force_finalize and fn == "wait_continue":
+                    if ddsd_mode == "strict":
+                        return '{"function_call": {"name": "ignore_side_talk", "arguments": {"reason": "strict模式超时未成完整指令"}}}'
                     return '{"function_call": {"name": "continue_chat"}}'
                 logger.bind(tag=TAG).info(
-                    f"[intent_llm {llm_ms}ms] -> {fn} args={args} | text={text!r}"
+                    f"[intent_llm {llm_ms}ms mode={ddsd_mode} rms={rms} spk={speaker_name}] -> {fn} args={args} | text={text!r}"
                 )
             return raw_intent
         except json.JSONDecodeError:
