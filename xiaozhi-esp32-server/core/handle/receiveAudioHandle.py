@@ -69,8 +69,10 @@ def _is_asr_noise_garbage(raw: str) -> bool:
     return False
 
 
+_XIAO_CHARS = r"[小晓肖笑校孝筱潇萧消]"
+_LING_CHARS = r"[灵林铃零凌玲琳菱邻临领令龄宁麟霖聆伶羚岭另]"
 _MUSIC_WAKE_PATTERN = re.compile(
-    r"(?:小|晓|肖)[灵铃零凌玲琳菱][\s，,。\.、!！?？~～]*(?:小|晓|肖)[灵铃零凌玲琳菱]"
+    rf"{_XIAO_CHARS}{_LING_CHARS}[\s，,。\.、!！?？~～]*{_XIAO_CHARS}{_LING_CHARS}"
 )
 
 
@@ -87,7 +89,7 @@ def is_music_playing(conn: "ConnectionHandler") -> bool:
 
 
 def _extract_music_wake_command(raw: str) -> tuple[bool, str]:
-    """放歌期间专用唤醒词门禁：仅匹配“小灵小灵”（容忍同音字与标点），返回 (是否命中, 唤醒词后的附带指令)。"""
+    """放歌期间专用唤醒词门禁：仅匹配“小灵小灵”（兼容放歌背景下的前后鼻音同音识别如“小林小林/小铃小铃”），返回 (是否命中, 附带指令)。"""
     text = (raw or "").strip()
     if not text:
         return False, ""
@@ -95,8 +97,8 @@ def _extract_music_wake_command(raw: str) -> tuple[bool, str]:
     if not m:
         return False, ""
     prefix = re.sub(r"[\s，,。\.、!！?？~～\"'()（）]+", "", text[: m.start()])
-    # 允许句首最多带 2 个语气词（如“哎”“喂”“嗯”），避免别人句子中间偶提而被误打断
-    if len(prefix) > 2:
+    # 允许句首最多带 4 个杂音/歌词串字或语气词（如“哎”“等等”），避免放歌背景音吞掉唤醒词
+    if len(prefix) > 4:
         return False, ""
     trailing = re.sub(r"^[\s，,。\.、!！?？~～]+", "", text[m.end() :]).strip()
     trailing_clean = re.sub(r"[\s，,。\.、!！?？~～]+", "", trailing)
