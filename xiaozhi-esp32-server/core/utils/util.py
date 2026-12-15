@@ -3,8 +3,10 @@ import os
 import json
 import copy
 import wave
+import shutil
 import socket
 import sys
+import time
 import asyncio
 import threading
 import requests
@@ -304,6 +306,186 @@ def _audio_to_data_stream_inner(
         return
     audio = audio.set_channels(1).set_frame_rate(sample_rate).set_sample_width(2)
     pcm_to_data_stream(audio.raw_data, is_opus, callback, sample_rate, opus_encoder, should_abort=should_abort)
+
+
+def _find_ffmpeg_executable() -> str:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    if os.name == "nt":
+        for cand in (
+            os.path.expandvars(r"%USERPROFILE%\scoop\shims\ffmpeg.exe"),
+            r"C:\ffmpeg\bin\ffmpeg.exe",
+        ):
+            if cand and os.path.isfile(cand):
+                return cand
+    return "ffmpeg"
+
+
+def audio_url_to_data_stream(
+    audio_url: str,
+    is_opus: bool = True,
+    callback: Callable[[Any], Any] = None,
+    sample_rate: int = 16000,
+    opus_encoder=None,
+    should_abort: Callable[[], bool] | None = None,
+) -> int:
+    """零落盘流式拉取 HTTP/HTTPS 音频并经 FFmpeg 管道实时转码为 Opus/PCM 帧。
+
+    特性：
+    - 边下载边解码边推帧，零磁盘占用、内存常驻仅数 KB；
+    - 独立 40ms 看门狗线程监听 should_abort()，用户喊“小灵小灵”打断时立即 kill FFmpeg（<40ms）。
+    Returns:
+        已输出的 60ms 音频帧数。
+    """
+    if not audio_url or (should_abort and should_abort()):
+        return 0
+
+    with _ffmpeg_path_override():
+        ffmpeg_exe = _find_ffmpeg_executable()
+
+    using_temp_encoder = False
+    encoder = None
+    if is_opus and opus_encoder is None:
+        encoder = opuslib_next.Encoder(sample_rate, 1, opuslib_next.APPLICATION_AUDIO)
+        using_temp_encoder = True
+
+    frame_duration = 60
+    frame_size = int(sample_rate * frame_duration / 1000)
+    frame_bytes = frame_size * 2  # 16-bit mono PCM
+
+    cmd = [
+        ffmpeg_exe,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-user_agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "-reconnect",
+        "1",
+        "-reconnect_streamed",
+        "1",
+        "-reconnect_delay_max",
+        "3",
+        "-rw_timeout",
+        "10000000",
+        "-i",
+        audio_url,
+        "-vn",
+        "-sn",
+        "-dn",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "pipe:1",
+    ]
+
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    stop_watch = threading.Event()
+    aborted = False
+
+    def _abort_watchdog():
+        while not stop_watch.is_set():
+            if proc.poll() is not None:
+                return
+            try:
+                if should_abort and should_abort():
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    return
+            except Exception:
+                return
+            stop_watch.wait(0.04)
+
+    if should_abort is not None:
+        threading.Thread(target=_abort_watchdog, daemon=True, name="ffmpeg-abort-watch").start()
+
+    frames_emitted = 0
+    buf = bytearray()
+    try:
+        assert proc.stdout is not None
+        while True:
+            if should_abort and should_abort():
+                aborted = True
+                break
+            chunk = proc.stdout.read(frame_bytes * 4)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            while len(buf) >= frame_bytes:
+                if should_abort and should_abort():
+                    aborted = True
+                    break
+                pcm_frame = bytes(buf[:frame_bytes])
+                del buf[:frame_bytes]
+                if is_opus:
+                    if using_temp_encoder:
+                        np_frame = np.frombuffer(pcm_frame, dtype=np.int16)
+                        callback(encoder.encode(np_frame.tobytes(), frame_size))
+                    else:
+                        opus_encoder.encode_pcm_to_opus_stream(
+                            pcm_frame, end_of_stream=False, callback=callback
+                        )
+                else:
+                    callback(pcm_frame)
+                frames_emitted += 1
+            if aborted:
+                break
+
+        if not aborted and not (should_abort and should_abort()):
+            if buf:
+                if len(buf) < frame_bytes:
+                    buf.extend(b"\x00" * (frame_bytes - len(buf)))
+                pcm_frame = bytes(buf[:frame_bytes])
+                if is_opus:
+                    if using_temp_encoder:
+                        np_frame = np.frombuffer(pcm_frame, dtype=np.int16)
+                        callback(encoder.encode(np_frame.tobytes(), frame_size))
+                    else:
+                        opus_encoder.encode_pcm_to_opus_stream(
+                            pcm_frame, end_of_stream=True, callback=callback
+                        )
+                else:
+                    callback(pcm_frame)
+                frames_emitted += 1
+            elif frames_emitted > 0 and is_opus and not using_temp_encoder and opus_encoder is not None:
+                opus_encoder.encode_pcm_to_opus_stream(b"", end_of_stream=True, callback=callback)
+        else:
+            if not using_temp_encoder and opus_encoder is not None and hasattr(opus_encoder, "reset_state"):
+                opus_encoder.reset_state()
+    finally:
+        stop_watch.set()
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
+
+    return frames_emitted
 
 
 async def audio_to_data(

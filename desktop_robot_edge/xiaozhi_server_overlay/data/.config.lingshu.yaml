@@ -121,6 +121,17 @@ plugins:
     china_rss_url: https://www.chinanews.com.cn/rss/china.xml
   play_music:
     music_dir: ./music
+    # 可选：挂载任意符合 LX Music 自定义源规范 (globalThis.lx) 的本地 JS 音源脚本，实现零落盘在线直连播放；
+    # 留空或在线源不可用时自动无缝回退到 music_dir 本地保底曲库。
+    lx_source_path: ""
+    online_first: true
+    preferred_sources:
+    - kw
+    - kg
+    - wy
+    preferred_qualities:
+    - 128k
+    - 320k
     music_ext:
     - .mp3
     - .wav

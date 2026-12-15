@@ -10,6 +10,7 @@ import asyncio
 from collections import deque
 import logging
 import os
+import re
 from ipaddress import IPv4Address, ip_address
 from secrets import compare_digest
 import time
@@ -67,6 +68,25 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_MUSIC_DIR = Path(os.getenv("LINGSHU_MUSIC_DIR") or (REPO_ROOT / "xiaozhi-esp32-server" / "music"))
 LOCAL_MUSIC_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".p3"}
+
+
+def _detect_online_lx_source() -> tuple[bool, str]:
+    """检测小智配置中是否挂载了本地 LX 自定义音源脚本（不向前端暴露敏感路径细节）。"""
+    env_p = (os.getenv("LINGSHU_LX_SOURCE_PATH") or "").strip()
+    if env_p and Path(env_p).is_file():
+        return True, Path(env_p).name
+    cfg_path = REPO_ROOT / "xiaozhi-esp32-server" / "data" / ".config.yaml"
+    if cfg_path.is_file():
+        try:
+            text = cfg_path.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r"^\s*lx_source_path\s*:\s*['\"]?([^'\"\r\n#]+)['\"]?", text, re.MULTILINE)
+            if m:
+                raw_p = m.group(1).strip()
+                if raw_p and Path(raw_p).is_file():
+                    return True, Path(raw_p).name
+        except Exception:
+            pass
+    return False, ""
 
 
 def _list_local_music() -> list[dict[str, Any]]:
@@ -539,7 +559,12 @@ async def xiaozhi_context_provider() -> dict[str, Any]:
     offline_caps: list[str] = ["越疆理疗机械臂(未连接)"]
 
     local_songs = _list_local_music()
-    if local_songs:
+    online_music_ok, online_src_name = _detect_online_lx_source()
+    if online_music_ok:
+        online_caps.append(
+            f"在线音乐直连播放(已挂载 {online_src_name}，支持全网任意歌名/歌手/随机零落盘直连播放；本地保底曲库 {len(local_songs)} 首)"
+        )
+    elif local_songs:
         online_caps.append(f"本地音乐库(已在线，共 {len(local_songs)} 首，支持语音点歌/随机播放)")
     else:
         offline_caps.append("本地音乐库(曲库为空，暂无歌曲)")
@@ -792,8 +817,11 @@ async def kb_search(q: str = Query(..., min_length=1), top_k: int = Query(defaul
 @app.get("/api/music/list", tags=["本地音乐库"])
 async def music_list() -> dict[str, Any]:
     songs = _list_local_music()
+    online_ok, online_name = _detect_online_lx_source()
     return {
         "ok": True,
+        "online_source_enabled": online_ok,
+        "online_source_name": online_name,
         "music_dir": str(LOCAL_MUSIC_DIR),
         "count": len(songs),
         "songs": songs,

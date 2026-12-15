@@ -18,7 +18,11 @@ from core.utils.tts import MarkdownCleaner, convert_percentage_to_range
 from core.utils.output_counter import add_device_output
 from core.handle.reportHandle import enqueue_tts_report
 from core.handle.sendAudioHandle import sendAudioMessage
-from core.utils.util import audio_bytes_to_data_stream, audio_to_data_stream
+from core.utils.util import (
+    audio_bytes_to_data_stream,
+    audio_to_data_stream,
+    audio_url_to_data_stream,
+)
 from core.providers.tts.dto.dto import (
     TTSMessageDTO,
     SentenceType,
@@ -416,7 +420,10 @@ class TTSProviderBase(ABC):
                 elif ContentType.FILE == message.content_type:
                     self._process_remaining_text_stream(opus_handler=self.handle_opus)
                     tts_file = message.content_file
-                    if tts_file and os.path.exists(tts_file):
+                    if tts_file and (
+                        os.path.exists(tts_file)
+                        or str(tts_file).startswith(("http://", "https://"))
+                    ):
                         self._process_audio_file_stream(
                             tts_file, callback=self.handle_opus
                         )
@@ -646,6 +653,19 @@ class TTSProviderBase(ABC):
             return False
 
         if _should_abort():
+            return
+        if str(tts_file).startswith(("http://", "https://")):
+            frames = audio_url_to_data_stream(
+                str(tts_file),
+                is_opus=(self.conn.audio_format != "pcm"),
+                callback=callback,
+                sample_rate=self.conn.sample_rate,
+                opus_encoder=self.opus_encoder if self.conn.audio_format != "pcm" else None,
+                should_abort=_should_abort,
+            )
+            logger.bind(tag=TAG).info(
+                f"在线音频流解码完成: frames={frames}, aborted={_should_abort()}"
+            )
             return
         if tts_file.endswith(".p3"):
             p3.decode_opus_from_file_stream(tts_file, callback=callback)
