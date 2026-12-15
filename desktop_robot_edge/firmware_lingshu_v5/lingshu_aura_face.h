@@ -86,11 +86,20 @@ private:
         Yawn,
     };
 
+    enum class EyeShape : uint8_t {
+        Open = 0,     // 发光果冻大眼（支持眨眼压扁、好奇缩放、自然斜睑）
+        HappyArc,     // 丝滑圆角月牙笑眼 ◠（彻底消除尖刺/山峰感！）
+        SleepArc,     // 温柔下垂困倦弧眼 ◡
+        HeartIris,    // 双瞳脉动爱心 ♥
+        StarEye,      // 璀璨四角星高光眼 ✦
+        CyberVisor,   // 酷炫流光霓虹护目镜
+    };
+
     struct EyeParams {
+        EyeShape shape_l;
+        EyeShape shape_r;
         float top_lid_l;
         float top_lid_r;
-        float bottom_arc_l;
-        float bottom_arc_r;
         float lid_tilt;      // + angry inward, - sad outer droop
         float scale_l;
         float scale_r;
@@ -121,7 +130,8 @@ private:
     void DrawVLine(int x, int y0, int y1, uint16_t c);
 
     // High-level facial features & effects
-    void DrawLuminousEye(int cx, int cy, int mirror, float scale, float top_lid, float bottom_arc,
+    void DrawArcEye(int cx, int cy, float scale, bool downward, float arch_height, float phase_sec);
+    void DrawLuminousEye(int cx, int cy, int mirror, EyeShape shape, float scale, float top_lid,
                          float tilt, float pupil_scale, float blink_val, Mood active_mood, float phase_sec);
     void DrawMouth(int cx, int cy, MouthStyle style, float open_ratio, float phase_sec);
     void DrawStar4(int cx, int cy, int r, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t alpha);
@@ -152,7 +162,6 @@ private:
 
     // Smooth interpolated state
     float cur_top_l_ = 0.0f, cur_top_r_ = 0.0f;
-    float cur_bot_l_ = 0.0f, cur_bot_r_ = 0.0f;
     float cur_tilt_ = 0.0f;
     float cur_scale_l_ = 1.0f, cur_scale_r_ = 1.0f;
     float cur_pupil_ = 1.0f;

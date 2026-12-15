@@ -131,15 +131,25 @@ REMEMBER_NOTE_DESC = {
     "type": "function",
     "function": {
         "name": "lingshu_remember_health_note",
-        "description": "当用户明确要求“记住我……”或告知重要长期个人健康信息（过敏史、正在服用的药物、慢病诊断、体质、作息习惯、家人称呼）时，保存到长期健康记忆档案中。",
+        "description": "管理用户的分层健康记忆（严格区分长期重要记忆与短期临时记忆）：1) 当用户明确要求记住长期信息（过敏史、长期服药、慢病、体质、喜好、家人称呼）或记录短期不适（今天头疼/感冒）时，action='save'；2) 当用户告知之前的临时症状已经好了（如“不头疼了”“早好了”“感冒好了”“不疼了”）或要求删除/忘掉某条记忆时，必须调用 action='delete' 立刻清除对应记忆！",
         "parameters": {
             "type": "object",
             "properties": {
-                "content": {"type": "string", "description": "要长期记住的健康事实或偏好，简明准确"},
+                "action": {
+                    "type": "string",
+                    "enum": ["save", "delete"],
+                    "description": "动作：save(保存/更新记忆，默认) 或 delete(删除已好转的短期症状或指定记忆)",
+                },
+                "content": {"type": "string", "description": "要记住的内容（save时）或要删除的症状/关键词（delete时，如'头疼'、'感冒'）"},
+                "tier": {
+                    "type": "string",
+                    "enum": ["long_term", "short_term"],
+                    "description": "记忆层级：重要且长期的信息填 long_term，临时身体不适或近期动态填 short_term",
+                },
                 "kind": {
                     "type": "string",
-                    "enum": ["allergy", "medication", "constitution", "condition", "preference", "family", "fact"],
-                    "description": "记忆分类：allergy(过敏禁忌)/medication(用药)/constitution(体质)/condition(慢病)/preference(习惯偏好)/family(家属)/fact(其他)",
+                    "enum": ["allergy", "medication", "constitution", "condition", "symptom", "preference", "family", "fact"],
+                    "description": "记忆分类：allergy(过敏禁忌)/medication(用药)/constitution(体质)/condition(慢病)/symptom(临时不适)/preference(习惯偏好)/family(家属)/fact(其他)",
                 },
             },
             "required": ["content"],
@@ -335,24 +345,52 @@ async def lingshu_search_tcm_knowledge(conn=None, query: str = ""):
 
 
 @register_function("lingshu_remember_health_note", REMEMBER_NOTE_DESC, ToolType.SYSTEM_CTL)
-async def lingshu_remember_health_note(conn=None, content: str = "", kind: str = "fact"):
-    if not content.strip():
+async def lingshu_remember_health_note(
+    conn=None,
+    content: str = "",
+    kind: str = "fact",
+    action: str = "save",
+    tier: str = "",
+):
+    act = (action or "save").strip().lower()
+    if act != "delete" and not content.strip():
         return ActionResponse(Action.REQLLM, "记忆内容为空，请确认需要记住什么。", None)
     try:
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=_service_headers()) as client:
+        async with httpx.AsyncClient(timeout=3.5, trust_env=False, headers=_service_headers()) as client:
+            if act == "delete":
+                resp = await client.post(
+                    f"{EDGE_HUB_URL}/api/memory/edge/resolve",
+                    json={"keyword": content.strip(), "short_term_only": False},
+                )
+                resp.raise_for_status()
+                deleted = resp.json().get("deleted") or []
+                if deleted:
+                    names = "、".join(f"「{d['content']}」" for d in deleted[:3])
+                    return ActionResponse(
+                        Action.REQLLM,
+                        f"已帮用户从记忆库里清除：{names}。请按你的性格替用户开心并简短确认已删掉这条记录。",
+                        None,
+                    )
+                return ActionResponse(
+                    Action.REQLLM,
+                    f"记忆库里已经没有关于「{content}」的记录了（可能之前已清理）。请用自然口语放心回应用户。",
+                    None,
+                )
+
             resp = await client.post(
                 f"{EDGE_HUB_URL}/api/memory/edge",
-                json={"content": content.strip(), "kind": kind, "source": "voice_note"},
+                json={"content": content.strip(), "kind": kind, "tier": tier, "source": "voice_note"},
             )
         resp.raise_for_status()
         item = resp.json()["item"]
+        tier_cn = "短期临时记忆" if item.get("tier") == "short_term" else "长期重要记忆"
         return ActionResponse(
             Action.REQLLM,
-            f"已成功把这条信息记入长期档案：{item['content']}。请按你的角色性格用一句自然口语回应用户。",
+            f"已成功把这条信息记入{tier_cn}：{item['content']}。请按你的角色性格用一句自然口语回应用户。",
             None,
         )
     except Exception as exc:
-        return ActionResponse(Action.REQLLM, f"保存记忆失败：{exc}", None)
+        return ActionResponse(Action.REQLLM, f"操作记忆库失败：{exc}", None)
 
 
 @register_function("lingshu_switch_voice", SWITCH_VOICE_DESC, ToolType.SYSTEM_CTL)

@@ -28,7 +28,7 @@ from .access import DEVICE_POST_PATHS, allows_edge_request, bearer_headers
 from .config import settings as edge_settings
 from .event_bus import event_bus
 from .health_history_store import RING_TIMEZONE, health_history_store
-from .memory_bridge import KIND_LABELS, memory_bridge
+from .memory_bridge import KIND_LABELS, TIER_LABELS, memory_bridge
 from .memory_extractor import extract_and_store_memories
 from .proactive_bridge import (
     apply_rasc_state,
@@ -417,8 +417,15 @@ class KBDocIn(BaseModel):
 class MemoryEdgeIn(BaseModel):
     content: str
     kind: str = "fact"
+    tier: str = ""
     tags: str = ""
     source: str = "console_manual"
+
+
+class MemoryResolveIn(BaseModel):
+    keyword: str = ""
+    mem_id: int | None = None
+    short_term_only: bool = False
 
 
 class PromptProfileIn(BaseModel):
@@ -870,10 +877,14 @@ async def music_delete(filename: str) -> dict[str, Any]:
 # ==============================================================================
 @app.get("/api/memory/all", tags=["长期记忆"])
 async def memory_get_all() -> dict[str, Any]:
+    edges = memory_bridge.list_edge_memories()
     return {
         "ok": True,
         "kind_labels": KIND_LABELS,
-        "edge_memories": memory_bridge.list_edge_memories(),
+        "tier_labels": TIER_LABELS,
+        "short_term_count": sum(1 for m in edges if m.get("tier") == "short_term"),
+        "long_term_count": sum(1 for m in edges if m.get("tier") == "long_term"),
+        "edge_memories": edges,
         "main_db_memories": memory_bridge.list_main_db_memories(limit=25),
         "xiaozhi_session_memory": memory_bridge.get_xiaozhi_session_memory(),
         "context_preview": memory_bridge.format_for_context(max_items=10),
@@ -888,12 +899,32 @@ async def memory_add_edge(req: MemoryEdgeIn) -> dict[str, Any]:
             kind=req.kind,
             tags=req.tags,
             source=req.source,
+            tier=req.tier,
         )
         event_bus.publish("memory_added", rec)
         asyncio.create_task(_trigger_xiaozhi_hot_reload(refresh_context_only=True))
         return {"ok": True, "item": rec}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/memory/edge/resolve", tags=["长期记忆"])
+async def memory_resolve_edge(req: MemoryResolveIn) -> dict[str, Any]:
+    mem_ids = [req.mem_id] if req.mem_id is not None else None
+    deleted = memory_bridge.resolve_memories(
+        mem_ids=mem_ids,
+        keyword=req.keyword,
+        short_term_only=req.short_term_only,
+        fallback_recent_asked=True,
+    )
+    for rec in deleted:
+        event_bus.publish(
+            "memory_deleted",
+            {"id": rec["id"], "content": rec["content"], "reason": "resolved"},
+        )
+    if deleted:
+        asyncio.create_task(_trigger_xiaozhi_hot_reload(refresh_context_only=True))
+    return {"ok": True, "deleted": deleted, "count": len(deleted)}
 
 
 @app.delete("/api/memory/edge/{mem_id}", tags=["长期记忆"])

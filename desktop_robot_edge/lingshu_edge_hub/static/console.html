@@ -437,11 +437,17 @@
           <span>✨ 对话自动记忆 + 手动补充（日常聊天说到姓名/过敏/用药/症状/习惯，后台自动提炼并实时弹出！）</span>
         </div>
         <div class="row">
-          <select id="mem-kind" style="width:155px;">
+          <select id="mem-tier" style="width:140px;">
+            <option value="">自动区分长/短期</option>
+            <option value="long_term">📌 长期重要记忆</option>
+            <option value="short_term">⏳ 短期临时记忆</option>
+          </select>
+          <select id="mem-kind" style="width:145px;">
             <option value="allergy">过敏与禁忌</option>
             <option value="medication">用药提醒</option>
             <option value="constitution">中医体质</option>
-            <option value="condition">慢病与症状</option>
+            <option value="condition">慢病史</option>
+            <option value="symptom">临时不适</option>
             <option value="preference">生活习惯偏好</option>
             <option value="family">家属与联系人</option>
             <option value="fact" selected>健康事实</option>
@@ -751,7 +757,13 @@ function initSSE() {
     toast(`🧠 记忆实时入库 [${item.kind_label}]：${item.content}`);
     loadMemories();
   });
-  es.addEventListener('memory_deleted', () => loadMemories());
+  es.addEventListener('memory_deleted', (e) => {
+    try {
+      const d = JSON.parse(e.data || '{}');
+      if (d.content && d.reason) toast(`✅ 已自动清除已好转/结束的记忆：${d.content}`);
+    } catch {}
+    loadMemories();
+  });
   es.addEventListener('voiceprint_upd', () => { loadVoiceprints(); loadUtterances(); });
   es.addEventListener('settings_upd', () => refreshOverview());
   es.addEventListener('ddsd_ignored', (e) => {
@@ -1382,15 +1394,22 @@ async function loadMemories() {
   const d = await api('/api/memory/all');
   document.getElementById('nav-mem-cnt').textContent = `${d.edge_memories.length + d.main_db_memories.length} 条`;
   const srcLabel = (s) => ({auto_dialogue:'🤖 对话自动抽取', voice_note:'🎙️ 语音指令写入', console_manual:'✍️ 手动录入', lingshu_profile_sync:'🏥 档案同步'}[s] || s);
-  document.getElementById('edge-mem-list').innerHTML = d.edge_memories.map(m => `
+  document.getElementById('edge-mem-list').innerHTML = d.edge_memories.map(m => {
+    const isShort = m.tier === 'short_term';
+    const tierBadge = isShort
+      ? `<span class="voice-tag" style="background:#fef3c7;color:#b45309;">⏳ 短期·${esc(m.age_label || '近期')}${m.followup_count ? ` · 已随访×${m.followup_count}` : ''}</span>`
+      : `<span class="voice-tag" style="background:#dcfce7;color:#15803d;">📌 长期重要</span>`;
+    return `
     <div class="list-item ${m.id === latestMemFlashId ? 'flash-new' : ''}">
       <div>
-        <span class="voice-tag">${esc(m.kind_label)}</span>
+        ${tierBadge}
+        <span class="voice-tag" style="margin-left:4px;">${esc(m.kind_label)}</span>
         <span style="font-size:11px;color:var(--muted);margin-left:6px;">${srcLabel(m.source)} · 强化 ×${m.hit_count}</span>
         <div style="margin-top:6px;font-size:13px;">${esc(m.content)}</div>
       </div>
       <button class="btn btn-danger btn-sm" onclick="delMemory(${m.id})">删除</button>
-    </div>`).join('') || '<div style="color:var(--muted);font-size:13px;">暂无专属记忆，试着跟小智聊聊你的作息/忌口/体质吧！</div>';
+    </div>`;
+  }).join('') || '<div style="color:var(--muted);font-size:13px;">暂无专属记忆，试着跟小灵聊聊你的作息/忌口/体质吧！</div>';
 
   document.getElementById('db-mem-list').innerHTML = d.main_db_memories.map(m => `
     <div class="list-item">
@@ -1407,10 +1426,11 @@ async function loadMemories() {
 async function addMemory() {
   const content = document.getElementById('mem-content').value.trim();
   const kind = document.getElementById('mem-kind').value;
+  const tier = (document.getElementById('mem-tier')?.value || '');
   if (!content) return toast('请输入记忆内容');
   await api('/api/memory/edge', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, kind, source: 'console_manual' })
+    body: JSON.stringify({ content, kind, tier, source: 'console_manual' })
   });
   document.getElementById('mem-content').value = '';
 }

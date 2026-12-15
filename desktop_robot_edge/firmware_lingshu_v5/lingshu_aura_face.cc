@@ -183,44 +183,37 @@ bool LingshuAuraFaceDisplay::SetEmotion(const char* emotion) {
 }
 
 const LingshuAuraFaceDisplay::EyeParams& LingshuAuraFaceDisplay::GetMoodParams(Mood m) {
-    // Palettes:
-    // Cyan Aura   : mid(46,242,232), glow(0,175,235)
-    // Warm Mint   : mid(92,248,205), glow(22,195,165)
-    // RomanticPink: mid(255,96,170), glow(235,38,125)
-    // Soft Blue   : mid(76,188,255), glow(25,115,245)
-    // Warm Amber  : mid(255,196,74), glow(245,118,30)
-    // Crimson     : mid(255,96,64),  glow(235,36,28)
-    // SleepyLilac : mid(164,150,255),glow(98,85,225)
-    // CyberViolet : mid(115,220,255),glow(128,72,255)
+    using ES = EyeShape;
+    using MS = MouthStyle;
     static const EyeParams kTable[static_cast<size_t>(Mood::COUNT)] = {
-        // topL, topR, botL, botR, tilt, scL,  scR,  pup,  blush, midRGB,          glowRGB,         mouth
-        {0.00f, 0.00f, 0.00f, 0.00f,  0.00f, 1.00f, 1.00f, 1.00f, 0.16f,  46,242,232,   0,175,235, MouthStyle::Neutral},     // Neutral
-        {0.00f, 0.00f, 0.56f, 0.56f,  0.00f, 1.04f, 1.04f, 1.00f, 0.58f,  72,248,220,  18,195,185, MouthStyle::Smile},       // Happy
-        {0.06f, 0.06f, 0.68f, 0.68f,  0.00f, 1.08f, 1.08f, 0.95f, 0.72f, 110,250,210,  30,205,175, MouthStyle::BigLaugh},    // Laughing
-        {0.00f, 0.20f, 0.45f, 0.15f,  0.10f, 1.08f, 0.90f, 0.92f, 0.55f, 255,196, 74, 245,118, 30, MouthStyle::Tongue},      // Funny
-        {0.22f, 0.22f, 0.00f, 0.00f, -0.58f, 0.94f, 0.94f, 1.08f, 0.10f,  76,188,255,  25,115,245, MouthStyle::Sad},         // Sad
-        {0.28f, 0.28f, 0.14f, 0.14f, -0.64f, 0.94f, 0.94f, 1.10f, 0.20f,  90,198,255,  30,125,245, MouthStyle::Sad},         // Crying
-        {0.24f, 0.24f, 0.04f, 0.04f,  0.68f, 1.02f, 1.02f, 0.80f, 0.25f, 255, 96, 64, 235, 36, 28, MouthStyle::AngryWave},   // Angry
-        {0.00f, 0.00f, 0.22f, 0.22f,  0.00f, 1.08f, 1.08f, 1.00f, 0.85f, 255, 96,170, 235, 38,125, MouthStyle::CatOmega},    // Loving
-        {0.00f, 0.20f, 0.20f, 0.66f,  0.00f, 1.04f, 1.00f, 1.00f, 0.88f, 255,112,182, 235, 48,138, MouthStyle::KissPout},    // Kissy
-        {0.18f, 0.18f, 0.34f, 0.34f, -0.22f, 0.94f, 0.94f, 0.95f, 0.95f, 255,136,188, 225, 70,145, MouthStyle::CatOmega},    // Embarrassed
-        {0.00f, 0.00f, 0.00f, 0.00f,  0.00f, 1.15f, 1.15f, 0.66f, 0.25f,  90,248,255,  25,185,250, MouthStyle::OpenO},       // Surprised
-        {0.00f, 0.00f, 0.00f, 0.00f,  0.00f, 1.18f, 1.18f, 0.52f, 0.08f, 170,240,255,  60,165,255, MouthStyle::OpenO},       // Shocked
-        {0.10f, 0.28f, 0.00f, 0.12f,  0.12f, 1.04f, 0.92f, 0.95f, 0.10f,  66,225,255,  20,145,235, MouthStyle::ThinkLine},   // Thinking
-        {0.04f, 0.26f, 0.00f, 0.08f, -0.18f, 1.10f, 0.84f, 0.86f, 0.15f, 115,215,255,  55,130,240, MouthStyle::ThinkLine},   // Confused
-        {0.00f, 0.16f, 0.10f, 0.72f,  0.00f, 1.05f, 1.02f, 1.00f, 0.62f,  58,246,230,  15,190,225, MouthStyle::CatOmega},    // Winking
-        {0.34f, 0.34f, 0.08f, 0.08f,  0.14f, 1.06f, 1.06f, 0.85f, 0.12f, 105,220,255, 118, 72,255, MouthStyle::Smile},       // Cool
-        {0.32f, 0.32f, 0.44f, 0.44f,  0.00f, 1.00f, 1.00f, 1.00f, 0.36f,  92,248,205,  22,195,165, MouthStyle::Smile},       // Relaxed
-        {0.00f, 0.00f, 0.44f, 0.44f,  0.00f, 1.08f, 1.08f, 0.96f, 0.68f, 255,196, 74, 245,118, 30, MouthStyle::Tongue},      // Delicious
-        {0.12f, 0.12f, 0.28f, 0.28f,  0.18f, 1.05f, 1.05f, 0.92f, 0.35f, 255,212, 85, 240,145, 28, MouthStyle::Smile},       // Confident
-        {0.58f, 0.58f, 0.00f, 0.00f, -0.16f, 0.94f, 0.94f, 1.00f, 0.22f, 164,150,255,  98, 85,225, MouthStyle::Yawn},        // Sleepy
-        {0.00f, 0.00f, 0.22f, 0.22f,  0.00f, 1.12f, 0.88f, 0.84f, 0.60f, 255,180, 90, 245,105, 60, MouthStyle::Tongue},      // Silly
+        // shapeL,        shapeR,        topL,  topR,  tilt,  scL,   scR,   pup,   blush, midRGB,          glowRGB,         mouth
+        {ES::Open,       ES::Open,       0.00f, 0.00f,  0.00f, 1.00f, 1.00f, 1.00f, 0.22f,  46,242,232,   0,175,235, MS::Neutral},    // Neutral
+        {ES::HappyArc,   ES::HappyArc,   0.00f, 0.00f,  0.00f, 1.04f, 1.04f, 1.00f, 0.65f,  72,248,220,  18,195,185, MS::Smile},      // Happy
+        {ES::HappyArc,   ES::HappyArc,   0.00f, 0.00f,  0.00f, 1.12f, 1.12f, 1.00f, 0.78f, 105,250,210,  28,205,175, MS::BigLaugh},   // Laughing
+        {ES::Open,       ES::HappyArc,   0.00f, 0.00f,  0.00f, 1.08f, 0.96f, 0.92f, 0.58f, 255,196, 74, 245,118, 30, MS::Tongue},     // Funny
+        {ES::Open,       ES::Open,       0.20f, 0.20f, -0.56f, 0.94f, 0.94f, 1.06f, 0.14f,  76,188,255,  25,115,245, MS::Sad},        // Sad
+        {ES::Open,       ES::Open,       0.24f, 0.24f, -0.62f, 0.94f, 0.94f, 1.08f, 0.24f,  90,198,255,  30,125,245, MS::Sad},        // Crying
+        {ES::Open,       ES::Open,       0.22f, 0.22f,  0.65f, 1.02f, 1.02f, 0.82f, 0.25f, 255, 96, 64, 235, 36, 28, MS::AngryWave},  // Angry
+        {ES::HeartIris,  ES::HeartIris,  0.00f, 0.00f,  0.00f, 1.06f, 1.06f, 1.00f, 0.86f, 255, 96,170, 235, 38,125, MS::CatOmega},   // Loving
+        {ES::Open,       ES::HappyArc,   0.00f, 0.00f,  0.00f, 1.04f, 1.02f, 1.00f, 0.90f, 255,112,182, 235, 48,138, MS::KissPout},   // Kissy
+        {ES::HappyArc,   ES::HappyArc,   0.00f, 0.00f,  0.00f, 0.92f, 0.92f, 1.00f, 0.98f, 255,136,188, 225, 70,145, MS::CatOmega},   // Embarrassed
+        {ES::StarEye,    ES::StarEye,    0.00f, 0.00f,  0.00f, 1.14f, 1.14f, 0.72f, 0.30f,  90,248,255,  25,185,250, MS::OpenO},      // Surprised
+        {ES::Open,       ES::Open,       0.00f, 0.00f,  0.00f, 1.16f, 1.16f, 0.56f, 0.10f, 170,240,255,  60,165,255, MS::OpenO},      // Shocked
+        {ES::Open,       ES::Open,       0.06f, 0.24f,  0.10f, 1.04f, 0.92f, 0.95f, 0.12f,  66,225,255,  20,145,235, MS::ThinkLine},  // Thinking
+        {ES::Open,       ES::Open,       0.00f, 0.22f, -0.15f, 1.10f, 0.84f, 0.88f, 0.16f, 115,215,255,  55,130,240, MS::ThinkLine},  // Confused
+        {ES::Open,       ES::HappyArc,   0.00f, 0.00f,  0.00f, 1.05f, 1.02f, 1.00f, 0.65f,  58,246,230,  15,190,225, MS::CatOmega},   // Winking
+        {ES::CyberVisor, ES::CyberVisor, 0.26f, 0.26f,  0.10f, 1.06f, 1.06f, 0.85f, 0.14f, 105,220,255, 118, 72,255, MS::Smile},      // Cool
+        {ES::HappyArc,   ES::HappyArc,   0.00f, 0.00f,  0.00f, 0.96f, 0.96f, 1.00f, 0.42f,  92,248,205,  22,195,165, MS::Smile},      // Relaxed
+        {ES::StarEye,    ES::StarEye,    0.00f, 0.00f,  0.00f, 1.06f, 1.06f, 0.96f, 0.72f, 255,196, 74, 245,118, 30, MS::Tongue},     // Delicious
+        {ES::StarEye,    ES::StarEye,    0.08f, 0.08f,  0.14f, 1.05f, 1.05f, 0.92f, 0.38f, 255,212, 85, 240,145, 28, MS::Smile},      // Confident
+        {ES::SleepArc,   ES::SleepArc,   0.00f, 0.00f,  0.00f, 0.98f, 0.98f, 1.00f, 0.28f, 164,150,255,  98, 85,225, MS::Yawn},       // Sleepy
+        {ES::Open,       ES::Open,       0.00f, 0.00f,  0.00f, 1.12f, 0.86f, 0.86f, 0.62f, 255,180, 90, 245,105, 60, MS::Tongue},     // Silly
         // Extended Interactive Scenes
-        {0.06f, 0.06f, 0.48f, 0.48f,  0.00f, 1.00f, 1.00f, 0.96f, 0.52f,  86,238,255, 132, 76,255, MouthStyle::Smile},       // Music
-        {0.04f, 0.04f, 0.32f, 0.32f, -0.08f, 1.04f, 1.04f, 1.02f, 0.50f,  92,248,205,  22,195,165, MouthStyle::Smile},       // Medicine
-        {0.06f, 0.06f, 0.00f, 0.00f,  0.00f, 1.04f, 1.04f, 0.90f, 0.12f,  60,232,255,  16,155,245, MouthStyle::ThinkLine},   // Searching
-        {0.00f, 0.00f, 0.42f, 0.42f,  0.00f, 1.12f, 1.12f, 0.95f, 0.68f,  72,252,235,  25,208,218, MouthStyle::BigLaugh},    // Greeting
-        {0.04f, 0.04f, 0.00f, 0.00f,  0.42f, 1.14f, 1.14f, 0.62f, 0.05f, 255, 72, 58, 245, 22, 22, MouthStyle::OpenO},       // Sos
+        {ES::HappyArc,   ES::HappyArc,   0.00f, 0.00f,  0.00f, 1.00f, 1.00f, 1.00f, 0.56f,  86,238,255, 132, 76,255, MS::Smile},      // Music
+        {ES::Open,       ES::Open,       0.00f, 0.00f, -0.06f, 1.04f, 1.04f, 1.02f, 0.54f,  92,248,205,  22,195,165, MS::Smile},      // Medicine
+        {ES::Open,       ES::Open,       0.04f, 0.04f,  0.00f, 1.04f, 1.04f, 0.90f, 0.14f,  60,232,255,  16,155,245, MS::ThinkLine},  // Searching
+        {ES::StarEye,    ES::StarEye,    0.00f, 0.00f,  0.00f, 1.12f, 1.12f, 0.95f, 0.72f,  72,252,235,  25,208,218, MS::BigLaugh},   // Greeting
+        {ES::Open,       ES::Open,       0.04f, 0.04f,  0.42f, 1.12f, 1.12f, 0.62f, 0.06f, 255, 72, 58, 245, 22, 22, MS::OpenO},      // Sos
     };
     size_t idx = static_cast<size_t>(m);
     if (idx >= static_cast<size_t>(Mood::COUNT)) idx = 0;
@@ -304,8 +297,6 @@ void LingshuAuraFaceDisplay::UpdateBehaviors(uint32_t now_ms, float dt) {
     float listen_boost = is_listening ? 1.06f : 1.0f;
     cur_top_l_   += (tgt.top_lid_l - cur_top_l_) * a_shape;
     cur_top_r_   += (tgt.top_lid_r - cur_top_r_) * a_shape;
-    cur_bot_l_   += (tgt.bottom_arc_l - cur_bot_l_) * a_shape;
-    cur_bot_r_   += (tgt.bottom_arc_r - cur_bot_r_) * a_shape;
     cur_tilt_    += (tgt.lid_tilt - cur_tilt_) * a_shape;
     cur_scale_l_ += (tgt.scale_l * listen_boost - cur_scale_l_) * a_shape;
     cur_scale_r_ += (tgt.scale_r * listen_boost - cur_scale_r_) * a_shape;
@@ -644,17 +635,17 @@ void LingshuAuraFaceDisplay::DrawExclamation(int cx, int cy, int h, uint8_t cr, 
 
 void LingshuAuraFaceDisplay::DrawHeadphones(float beat_level, float phase_sec) {
     int bounce = static_cast<int>(sinf(phase_sec * 6.0f) * (2.0f + beat_level * 4.0f));
-    // Neon glowing headband arc across top of face
+    // Neon glowing smooth continuous headband arc across top of face
     int cx = FACE_W / 2;
     int cy = 62 + bounce;
     int rx = 124;
-    int ry = 56;
-    for (int deg = 192; deg <= 348; deg += 2) {
+    int ry = 55;
+    for (int deg = 194; deg <= 346; deg += 1) {
         float rad = deg * 3.1415926f / 180.0f;
         int px = cx + static_cast<int>(cosf(rad) * rx);
         int py = cy + static_cast<int>(sinf(rad) * ry);
-        FillCircleAlpha(px, py, 5, 118, 72, 255, 90);
-        FillCircleAlpha(px, py, 3, 96, 238, 255, 235);
+        FillCircleAlpha(px, py, 5, 118, 72, 255, 42);
+        FillCircleAlpha(px, py, 3, 96, 238, 255, 245);
     }
     // Left & right glowing ear-cups
     int cup_y = 54 + bounce;
@@ -714,28 +705,89 @@ void LingshuAuraFaceDisplay::DrawMedicineBadge(int cx, int cy, float phase_sec) 
     FillRoundRectAlpha(cx - 7, cy - 2, 15, 5, 2, 245, 255, 250, 250);
 }
 
-void LingshuAuraFaceDisplay::DrawLuminousEye(int cx, int cy, int mirror, float scale,
-                                             float top_lid, float bottom_arc, float tilt,
+void LingshuAuraFaceDisplay::DrawArcEye(int cx, int cy, float scale, bool downward, float arch_height, float phase_sec) {
+    // 丝滑圆角月牙弧眼（◠ 笑眼 / ◡ 困倦眼）：彻底取代底部倒抛物线挖空，零尖刺零山峰感！
+    uint8_t mr = ClampU8(cur_mr_), mg = ClampU8(cur_mg_), mb = ClampU8(cur_mb_);
+    uint8_t gr = ClampU8(cur_gr_), gg = ClampU8(cur_gg_), gb = ClampU8(cur_gb_);
+    uint8_t core_r = ClampU8(mr * 0.45f + 140.0f);
+    uint8_t core_g = ClampU8(mg * 0.45f + 140.0f);
+    uint8_t core_b = ClampU8(mb * 0.45f + 140.0f);
+
+    float rx = 29.0f * scale;
+    float ry = arch_height * scale;
+    int r_mid = std::max(5, static_cast<int>(6.8f * scale));
+    int r_core = std::max(2, static_cast<int>(2.8f * scale));
+    int ex = cx + static_cast<int>(gx_ * 9.0f);
+    int ey = cy + static_cast<int>(gy_ * 5.0f);
+
+    constexpr int kSteps = 32;
+    if (dark_mode_) {
+        for (int i = 0; i <= kSteps; ++i) {
+            float u = -1.0f + 2.0f * (static_cast<float>(i) / kSteps);
+            float ang = u * 1.36f;
+            int px = ex + static_cast<int>(sinf(ang) * rx);
+            int py = ey + (downward
+                ? static_cast<int>((cosf(ang) - 0.48f) * ry)
+                : static_cast<int>((0.48f - cosf(ang)) * ry));
+            FillCircleAlpha(px, py, r_mid + 5, gr, gg, gb, 28);
+            FillCircleAlpha(px, py, r_mid + 2, gr, gg, gb, 64);
+        }
+    }
+    for (int i = 0; i <= kSteps; ++i) {
+        float u = -1.0f + 2.0f * (static_cast<float>(i) / kSteps);
+        float ang = u * 1.36f;
+        int px = ex + static_cast<int>(sinf(ang) * rx);
+        int py = ey + (downward
+            ? static_cast<int>((cosf(ang) - 0.48f) * ry)
+            : static_cast<int>((0.48f - cosf(ang)) * ry));
+        FillCircleAlpha(px, py, r_mid, mr, mg, mb, 255);
+    }
+    for (int i = 4; i <= kSteps - 4; ++i) {
+        float u = -1.0f + 2.0f * (static_cast<float>(i) / kSteps);
+        float ang = u * 1.36f;
+        int px = ex + static_cast<int>(sinf(ang) * rx);
+        int py = ey + (downward
+            ? static_cast<int>((cosf(ang) - 0.48f) * ry)
+            : static_cast<int>((0.48f - cosf(ang)) * ry)) - 1;
+        FillCircleAlpha(px, py, r_core, core_r, core_g, core_b, 225);
+    }
+    (void)phase_sec;
+}
+
+void LingshuAuraFaceDisplay::DrawLuminousEye(int cx, int cy, int mirror, EyeShape shape,
+                                             float scale, float top_lid, float tilt,
                                              float pupil_scale, float blink_val,
                                              Mood active_mood, float phase_sec) {
-    // FluxGarage/RoboEyes curiosity scaling: outer eye enlarges subtly when glancing sideways
+    // 笑眼/眨眼弧形直接走圆角月牙渲染，彻底杜绝山峰状尖刺！
+    if (shape == EyeShape::HappyArc) {
+        float arch_h = (active_mood == Mood::Laughing) ? 24.0f : ((active_mood == Mood::Relaxed) ? 16.0f : 20.0f);
+        DrawArcEye(cx, cy + 2, scale, false, arch_h, phase_sec);
+        return;
+    }
+    if (shape == EyeShape::SleepArc) {
+        DrawArcEye(cx, cy + 5, scale, true, 16.0f, phase_sec);
+        return;
+    }
+
+    // FluxGarage/RoboEyes 好奇单眼透视缩放
     float curiosity = 1.0f;
     if ((mirror > 0 && gx_ < -0.25f) || (mirror < 0 && gx_ > 0.25f)) {
-        curiosity = 1.0f + fabsf(gx_) * 0.09f;
+        curiosity = 1.0f + fabsf(gx_) * 0.08f;
     }
     float sc = scale * curiosity;
 
-    int w = static_cast<int>(72.0f * sc);
-    int h = static_cast<int>(78.0f * sc);
-    int rad = std::max(10, static_cast<int>(w * 0.40f));
+    // 丝滑压扁式眨眼（Squash-and-stretch blink），绝不挖出锯齿山峰！
+    int w = static_cast<int>(64.0f * sc);
+    int full_h = static_cast<int>(72.0f * sc);
+    int h = std::max(8, static_cast<int>(full_h * (1.0f - blink_val * 0.89f)));
+    int rad = std::min(std::min(w / 2, h / 2), static_cast<int>(w * 0.42f));
 
-    // Gaze offset (whole eye shifts gently + pupil shifts further inside)
     float gaze_x = gx_;
     if (active_mood == Mood::Silly) {
-        gaze_x = mirror * 0.55f; // cute cross-eyed goofy look
+        gaze_x = mirror * 0.52f;
     }
-    int ex = cx + static_cast<int>(gaze_x * 13.0f);
-    int ey = cy + static_cast<int>(gy_ * 8.0f);
+    int ex = cx + static_cast<int>(gaze_x * 12.0f);
+    int ey = cy + static_cast<int>(gy_ * 7.0f) + static_cast<int>(blink_val * 4.0f);
     int x0 = ex - w / 2;
     int y0 = ey - h / 2;
 
@@ -745,79 +797,56 @@ void LingshuAuraFaceDisplay::DrawLuminousEye(int cx, int cy, int mirror, float s
     uint8_t core_g = ClampU8(mg * 0.45f + 140.0f);
     uint8_t core_b = ClampU8(mb * 0.45f + 140.0f);
 
-    // 1. Soft neon aura bloom (only in dark obsidian theme for maximum OLED/IPS pop)
+    // 1. 柔和霓虹光晕
     if (dark_mode_) {
-        FillRoundRectAlpha(x0 - 8, y0 - 8, w + 16, h + 16, rad + 8, gr, gg, gb, 36);
-        FillRoundRectAlpha(x0 - 4, y0 - 4, w + 8, h + 8, rad + 4, gr, gg, gb, 82);
+        FillRoundRectAlpha(x0 - 7, y0 - 7, w + 14, h + 14, rad + 7, gr, gg, gb, 34);
+        FillRoundRectAlpha(x0 - 3, y0 - 3, w + 6, h + 6, rad + 3, gr, gg, gb, 78);
     }
 
-    // 2. Main luminous eye body + inner iris depth
+    // 2. 通透果冻霓虹眼体（不再叠厚白圈，高级感极光渐变）
     FillRoundRectAlpha(x0, y0, w, h, rad, mr, mg, mb, 255);
-    FillRoundRectAlpha(x0 + 5, y0 + 5, w - 10, h - 10, std::max(6, rad - 5), gr, gg, gb, 170);
+    if (h > 22) {
+        FillRoundRectAlpha(x0 + 5, y0 + 5, w - 10, h - 10, std::max(5, rad - 5), gr, gg, gb, 115);
+    }
 
-    // 3. Special mood iris overlays or glossy dark pupil + catchlights
-    int px = ex + static_cast<int>(gaze_x * 9.5f);
-    int py = ey + static_cast<int>(gy_ * 7.5f);
+    // 3. 瞳孔与星芒/爱心高光（仅睁眼状态绘制）
+    if (blink_val < 0.55f && h > 24) {
+        int px = ex + static_cast<int>(gaze_x * 8.5f);
+        int py = ey + static_cast<int>(gy_ * 6.5f);
 
-    if (active_mood == Mood::Loving) {
-        // Pulsing luminous pink heart inside each eye
-        float hb = 1.0f + 0.14f * sinf(phase_sec * 6.5f);
-        DrawHeart(px, py - 2, static_cast<int>(22.0f * sc * hb), 255, 225, 240, 245);
-    } else if (active_mood == Mood::Cool) {
-        // Cyber neon visor gloss stripe sweeping across sunglasses eye
-        int sweep = static_cast<int>(sinf(phase_sec * 2.8f) * (w * 0.35f));
-        DrawThickLine(ex + sweep - 12, y0 + 10, ex + sweep + 8, y0 + h - 10, 5, 235, 250, 255, 195);
-    } else {
-        int prx = std::max(6, static_cast<int>(17.0f * sc * pupil_scale));
-        int pry = std::max(7, static_cast<int>(21.0f * sc * pupil_scale));
-        FillEllipseAlpha(px, py, prx, pry, 6, 16, 38, 245);
-        // Glowing lower crescent reflection inside pupil
-        FillEllipseAlpha(px, py + pry / 2, std::max(3, prx / 2), std::max(2, pry / 5), core_r, core_g, core_b, 145);
-
-        // Specular catchlights (4-point twinkling stars for Surprised/Greeting/Confident/Delicious!)
-        bool star_eye = (active_mood == Mood::Surprised || active_mood == Mood::Greeting ||
-                         active_mood == Mood::Confident || active_mood == Mood::Delicious);
-        if (star_eye) {
-            int sr = 8 + static_cast<int>(2.5f * sinf(phase_sec * 7.5f));
-            DrawStar4(px - prx / 3, py - pry / 3, sr, 255, 255, 255, 250);
-            FillCircleAlpha(px + prx / 2, py + pry / 3, std::max(2, static_cast<int>(3.5f * sc)), 255, 255, 255, 220);
+        if (shape == EyeShape::HeartIris) {
+            float hb = 1.0f + 0.14f * sinf(phase_sec * 6.5f);
+            DrawHeart(px, py - 2, static_cast<int>(20.0f * sc * hb), 255, 228, 242, 248);
+        } else if (shape == EyeShape::CyberVisor) {
+            int sweep = static_cast<int>(sinf(phase_sec * 2.8f) * (w * 0.34f));
+            DrawThickLine(ex + sweep - 10, y0 + 8, ex + sweep + 8, y0 + h - 8, 5, 235, 252, 255, 200);
         } else {
-            FillCircleAlpha(px - prx / 2, py - pry / 2, std::max(3, static_cast<int>(6.5f * sc)), 255, 255, 255, 250);
-            FillCircleAlpha(px + prx / 2, py + pry / 3, std::max(2, static_cast<int>(3.0f * sc)), 240, 255, 255, 215);
+            int prx = std::max(5, static_cast<int>(15.0f * sc * pupil_scale));
+            int pry = std::max(6, static_cast<int>(18.5f * sc * pupil_scale * (1.0f - blink_val * 0.7f)));
+            FillEllipseAlpha(px, py, prx, pry, 8, 22, 46, 225);
+            FillEllipseAlpha(px, py + pry / 2, std::max(3, prx / 2), std::max(2, pry / 5), core_r, core_g, core_b, 135);
+
+            if (shape == EyeShape::StarEye) {
+                int sr = 8 + static_cast<int>(2.2f * sinf(phase_sec * 7.5f));
+                DrawStar4(px - prx / 3, py - pry / 3, sr, 255, 255, 255, 250);
+                FillCircleAlpha(px + prx / 2, py + pry / 3, std::max(2, static_cast<int>(3.2f * sc)), 255, 255, 255, 220);
+            } else {
+                FillCircleAlpha(px - prx / 2, py - pry / 2, std::max(3, static_cast<int>(6.0f * sc)), 255, 255, 255, 250);
+                FillCircleAlpha(px + prx / 2, py + pry / 3, std::max(2, static_cast<int>(2.8f * sc)), 240, 255, 255, 215);
+            }
         }
     }
 
-    // 4. Parametric curved eyelids + natural blink (carved column-by-column like esp32-robot-eyes)
-    uint16_t bg_c = dark_mode_ ? 0x0000 : 0xFFFF;
-    float b = blink_val;
-    float top_eff = top_lid * (1.0f - b) + 0.54f * b;
-    float tilt_eff = tilt * (1.0f - b);
-    float arc_eff = bottom_arc * (1.0f - b);
-    float flat_bot = 0.46f * b;
-
-    int top_edge = y0 - 10;
-    int bot_edge = y0 + h + 10;
-    for (int x = x0 - 9; x <= x0 + w + 9; ++x) {
-        float u = (x - ex) / (w * 0.5f); // -1 .. +1 across eye
-        float u_clamped = ClampF(u, -1.15f, 1.15f);
-        int yt = y0 + static_cast<int>((top_eff + tilt_eff * mirror * u_clamped * 0.36f) * h);
-        if (yt > y0) {
-            DrawVLine(x, top_edge, yt, bg_c);
-        }
-        float arch = std::max(0.0f, 1.0f - u_clamped * u_clamped);
-        int yb = y0 + h - static_cast<int>((flat_bot + arc_eff * arch) * h);
-        if (yb < y0 + h) {
-            DrawVLine(x, yb, bot_edge, bg_c);
-        }
-    }
-
-    // Subtle crisp glowing rim when eyes are closed into a happy ^ ^ or blink crescent
-    if (arc_eff > 0.40f && b < 0.5f) {
-        for (int x = x0 + 6; x <= x0 + w - 6; ++x) {
-            float u = ClampF((x - ex) / (w * 0.5f), -1.0f, 1.0f);
-            int yb = y0 + h - static_cast<int>(arc_eff * (1.0f - u * u) * h);
-            BlendPixel(x, yb, core_r, core_g, core_b, 210);
-            BlendPixel(x, yb - 1, core_r, core_g, core_b, 180);
+    // 4. 仅针对生气/委屈/思考绘制顶部斜睑，彻底移除底部山峰挖空！
+    if (blink_val < 0.45f && (top_lid > 0.02f || fabsf(tilt) > 0.04f)) {
+        uint16_t bg_c = dark_mode_ ? 0x0000 : 0xFFFF;
+        int top_edge = y0 - 10;
+        for (int x = x0 - 8; x <= x0 + w + 8; ++x) {
+            float u = ClampF((x - ex) / (w * 0.5f), -1.1f, 1.1f);
+            int yt = y0 + static_cast<int>((top_lid + tilt * mirror * u * 0.34f) * h);
+            if (yt > y0) {
+                DrawVLine(x, top_edge, yt, bg_c);
+            }
         }
     }
 }
@@ -932,11 +961,14 @@ void LingshuAuraFaceDisplay::DrawMouth(int cx, int cy, MouthStyle style, float o
 }
 
 void LingshuAuraFaceDisplay::DrawEffects(Mood active_mood, float phase_sec, float beat_level, bool is_listening) {
-    // Rosy soft blush cheeks beneath both eyes
+    // Soft 2-layer watercolor feathered blush cheeks beneath both eyes
     if (cur_blush_ > 0.05f) {
-        uint8_t ba = ClampU8(cur_blush_ * 125.0f);
-        FillEllipseAlpha(56, 108, 18, 8, 255, 108, 162, ba);
-        FillEllipseAlpha(FACE_W - 56, 108, 18, 8, 255, 108, 162, ba);
+        uint8_t ba_outer = ClampU8(cur_blush_ * 42.0f);
+        uint8_t ba_inner = ClampU8(cur_blush_ * 82.0f);
+        FillEllipseAlpha(56, 108, 22, 10, 255, 108, 162, ba_outer);
+        FillEllipseAlpha(56, 108, 14, 6, 255, 118, 168, ba_inner);
+        FillEllipseAlpha(FACE_W - 56, 108, 22, 10, 255, 108, 162, ba_outer);
+        FillEllipseAlpha(FACE_W - 56, 108, 14, 6, 255, 118, 168, ba_inner);
     }
 
     switch (active_mood) {
@@ -1071,17 +1103,17 @@ void LingshuAuraFaceDisplay::RenderFrame(uint32_t now_ms) {
         kinetic_y = -fabsf(sinf(phase_sec * 7.6f)) * (2.0f + beat_env_ * 5.5f);
     }
 
+    const EyeParams& mp = GetMoodParams(current_mood_);
     int eye_y = 66 + static_cast<int>(breath_y + kinetic_y);
-    int left_x = 92 + static_cast<int>(kinetic_x);
-    int right_x = FACE_W - 92 + static_cast<int>(kinetic_x);
+    int left_x = 88 + static_cast<int>(kinetic_x);
+    int right_x = FACE_W - 88 + static_cast<int>(kinetic_x);
 
-    DrawLuminousEye(left_x, eye_y, +1, cur_scale_l_, cur_top_l_, cur_bot_l_, cur_tilt_,
+    DrawLuminousEye(left_x, eye_y, +1, mp.shape_l, cur_scale_l_, cur_top_l_, cur_tilt_,
                     cur_pupil_, blink_, current_mood_, phase_sec);
-    DrawLuminousEye(right_x, eye_y, -1, cur_scale_r_, cur_top_r_, cur_bot_r_, cur_tilt_,
+    DrawLuminousEye(right_x, eye_y, -1, mp.shape_r, cur_scale_r_, cur_top_r_, cur_tilt_,
                     cur_pupil_, blink_, current_mood_, phase_sec);
 
     // Mouth (hidden only during Music mode where the 7-bar spectrum takes the stage cleanly)
-    const EyeParams& mp = GetMoodParams(current_mood_);
     if (current_mood_ != Mood::Music) {
         int mouth_y = 122 + static_cast<int>(breath_y * 0.7f + kinetic_y * 0.6f);
         DrawMouth(FACE_W / 2 + static_cast<int>(kinetic_x * 0.6f), mouth_y, mp.mouth, mouth_open_, phase_sec);
