@@ -13,6 +13,7 @@
 #include "audio/codecs/no_audio_codec.h"
 #include "audio/codecs/box_audio_codec.h"
 #include "display/lcd_display.h"
+#include "lingshu_aura_face.h"
 #include "application.h"
 #include "assets/lang_config.h"
 #include "button.h"
@@ -43,11 +44,22 @@
 
 #define TAG "LingshuV5Board"
 
+#ifdef LINGSHU_AUDIO_BOX_ES8311_ES7210
+class LingshuMeteredBoxCodec : public BoxAudioCodec {
+public:
+    using BoxAudioCodec::BoxAudioCodec;
+    void OutputData(std::vector<int16_t>& data) override {
+        lingshu_report_output_pcm(data.data(), data.size());
+        BoxAudioCodec::OutputData(data);
+    }
+};
+#endif
+
 class LingshuV5Board : public WifiBoard {
 private:
     Button boot_button_;
     Button mute_button_;
-    LcdDisplay* display_ = nullptr;
+    LingshuAuraFaceDisplay* display_ = nullptr;
     LingshuRadarDriver radar_;
     LingshuHaloLed halo_;
     bool screen_awake_ = true;
@@ -270,9 +282,9 @@ private:
         ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY));
         ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y));
 
-        display_ = new SpiLcdDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
-                                     DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
-                                     DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_ = new LingshuAuraFaceDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                              DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
+                                              DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
     void InitializeButtons() {
@@ -363,15 +375,24 @@ private:
             if (r.presence && r.detect_dist_cm <= RADAR_WAKE_DISTANCE_CM) {
                 absent_ticks_ = 0;
                 present_ticks_++;
+                if (display_) {
+                    display_->SetIdleSleepy(false);
+                }
                 if (!screen_awake_) {
                     screen_awake_ = true;
                     GetBacklight()->SetBrightness(80);
                     halo_.SetMode(HaloMode::WARM_WHITE);
-                    ESP_LOGI(TAG, "Radar detected person at %u cm -> wake screen & halo", r.detect_dist_cm);
+                    if (display_) {
+                        display_->TriggerRadarGreet();
+                    }
+                    ESP_LOGI(TAG, "Radar detected person at %u cm -> wake screen, greet & halo", r.detect_dist_cm);
                     urgent_report = true;
                 }
             } else if (!r.presence) {
                 absent_ticks_++;
+                if (absent_ticks_ == 36 && display_) { // 无人 18 秒先轻柔犯困打哈欠飘 Zzz
+                    display_->SetIdleSleepy(true);
+                }
                 if (absent_ticks_ >= 60) { // 连续无人 30 秒：渐暗息屏护眼并清零久坐计时
                     present_ticks_ = 0;
                     if (screen_awake_) {
@@ -461,7 +482,7 @@ public:
 
     virtual AudioCodec* GetAudioCodec() override {
 #ifdef LINGSHU_AUDIO_BOX_ES8311_ES7210
-        static BoxAudioCodec audio_codec(
+        static LingshuMeteredBoxCodec audio_codec(
             codec_i2c_bus_,
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS,

@@ -1166,6 +1166,9 @@ class ConnectionHandler:
         tool_calls_list = []  # 格式: [{"id": "", "name": "", "arguments": ""}]
         content_arguments = ""
         emotion_flag = True
+        emotion_buf = ""
+        last_emotion_name = None
+        last_emotion_ts = 0.0
         try:
             for response in llm_responses:
                 if self.client_abort or (current_sentence_id and current_sentence_id != self.sentence_id):
@@ -1212,14 +1215,36 @@ class ConnectionHandler:
                 else:
                     content = response
 
-                # 在llm回复中获取情绪表情，一轮对话只在开头获取一次
-                if emotion_flag and content is not None and content.strip():
+                # 智能语义情绪引擎：攒够首句（>=12字或遇到首标点）再精准下发表情，长回复中段若情绪转折自动丝滑过渡
+                if content is not None and content.strip() and not tool_call_flag:
                     if (self.features or {}).get("emoji", True):
-                        asyncio.run_coroutine_threadsafe(
-                            textUtils.get_emotion(self, content),
-                            self.loop,
-                        )
-                    emotion_flag = False
+                        emotion_buf += content
+                        has_clause_end = any(p in emotion_buf for p in ("，", "。", "！", "？", "!", "?", "；", "~"))
+                        if emotion_flag and (len(emotion_buf) >= 12 or has_clause_end):
+                            emo, emj = textUtils.infer_emotion_from_text(emotion_buf, user_query=query)
+                            asyncio.run_coroutine_threadsafe(
+                                textUtils.send_emotion(self, emo, emoji=emj),
+                                self.loop,
+                            )
+                            emotion_flag = False
+                            last_emotion_name = emo
+                            last_emotion_ts = time.time()
+                            emotion_buf = ""
+                        elif (
+                            not emotion_flag
+                            and has_clause_end
+                            and len(emotion_buf) >= 14
+                            and (time.time() - last_emotion_ts) >= 2.6
+                        ):
+                            emo, emj = textUtils.infer_emotion_from_text(emotion_buf, user_query="")
+                            if emo != last_emotion_name and emo not in ("happy", "relaxed", "confident"):
+                                asyncio.run_coroutine_threadsafe(
+                                    textUtils.send_emotion(self, emo, emoji=emj),
+                                    self.loop,
+                                )
+                                last_emotion_name = emo
+                                last_emotion_ts = time.time()
+                            emotion_buf = ""
 
                 if content is not None and len(content) > 0:
                     if not tool_call_flag:
@@ -1232,6 +1257,14 @@ class ConnectionHandler:
                                 content_detail=content,
                             )
                         )
+            # 短回复（不足 12 字且无标点，如“好嘞没问题”）在流结束时补发精准情绪
+            if emotion_flag and emotion_buf.strip() and not tool_call_flag and not self.client_abort:
+                if (self.features or {}).get("emoji", True):
+                    emo, emj = textUtils.infer_emotion_from_text(emotion_buf, user_query=query)
+                    asyncio.run_coroutine_threadsafe(
+                        textUtils.send_emotion(self, emo, emoji=emj),
+                        self.loop,
+                    )
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"LLM stream processing error: {e}")
             self.tts.tts_text_queue.put(

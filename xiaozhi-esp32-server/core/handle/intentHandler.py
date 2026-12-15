@@ -331,6 +331,8 @@ async def process_intent_result(
     if function_name == "handle_exit_intent" and not str(function_args.get("say_goodbye", "")).strip():
         conn.logger.bind(tag=TAG).info(f"语义识别静默退出指令: {original_text!r}")
         await send_stt_message(conn, original_text)
+        from core.utils.textUtils import send_emotion as _send_exit_emotion
+        await _send_exit_emotion(conn, "sleepy", force=True)
         conn.close_after_chat = True
         await conn.close()
         return True
@@ -346,6 +348,23 @@ async def process_intent_result(
     conn.client_abort = False
     my_sentence_id = conn.sentence_id
     enqueue_tool_report(conn, function_name, function_args)
+
+    # 工具执行前立刻切对应场景表情（搜资料/查天气/查新闻->好奇搜索，吃药提醒->关心吃药，点歌->思考搜歌）
+    from core.utils.textUtils import send_emotion as _send_tool_emotion
+    _pre_tool_emo = {
+        "web_search": "searching",
+        "get_weather": "searching",
+        "get_news_from_chinanews": "searching",
+        "lingshu_search_tcm_knowledge": "thinking",
+        "lingshu_get_vitals_and_safety": "searching",
+        "lingshu_manage_reminders": "medicine",
+        "play_music": "thinking",
+        "lingshu_remember_health_note": "loving",
+        "lingshu_switch_voice": "winking",
+        "lingshu_set_ddsd_mode": "cool",
+    }.get(function_name)
+    if _pre_tool_emo:
+        await _send_tool_emotion(conn, _pre_tool_emo, force=True)
 
     def process_function_call():
         if conn.client_abort or conn.sentence_id != my_sentence_id:
@@ -426,6 +445,13 @@ def speak_txt(conn: "ConnectionHandler", text: str, sentence_id: str | None = No
     target_sid = sentence_id or conn.sentence_id
     if conn.client_abort or (target_sid and target_sid != conn.sentence_id):
         return
+    # 工具回复通过 speak_txt 播报时也同步语义情绪表情（播放音乐时保留 music 律动表情）
+    if not getattr(conn, "is_playing_music", False) and getattr(conn, "loop", None):
+        try:
+            from core.utils.textUtils import get_emotion
+            asyncio.run_coroutine_threadsafe(get_emotion(conn, text), conn.loop)
+        except Exception:
+            pass
     conn.tts.store_tts_text(target_sid, text)
     conn.tts.tts_text_queue.put(
         TTSMessageDTO(

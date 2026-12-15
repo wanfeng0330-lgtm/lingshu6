@@ -185,6 +185,13 @@ def _enqueue_music_playback(
     # 标记当前处于音乐播放态：播放期间仅允许“小灵小灵”唤醒词打断，避免旁人聊天/人声误停音乐
     conn.is_playing_music = True
     conn._music_sentence_id = conn.sentence_id
+    # 立刻切换屏幕为专属音乐律动表情（耳机 + 音符 + 实时频谱）
+    if getattr(conn, "loop", None) and getattr(conn, "websocket", None):
+        try:
+            from core.utils.textUtils import send_emotion
+            asyncio.run_coroutine_threadsafe(send_emotion(conn, "music", force=True), conn.loop)
+        except Exception:
+            pass
 
     need_wrap = wrap_sentence or (conn.intent_type == "intent_llm")
     if need_wrap:

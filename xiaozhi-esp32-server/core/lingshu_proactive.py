@@ -199,7 +199,12 @@ async def send_proactive_to_conn(
     if ready:
         conn.sentence_id = sid
         conn.client_is_speaking = True
-    emotion = "shocked" if halo_mode == "red_flash" else ("happy" if halo_mode == "warm_white" else "neutral")
+    if halo_mode == "red_flash":
+        emotion = "sos"
+    else:
+        from core.utils.textUtils import infer_emotion_from_text
+        inferred, _ = infer_emotion_from_text(text)
+        emotion = inferred if inferred != "happy" else ("greeting" if halo_mode == "warm_white" else "relaxed")
     try:
         await ws.send(json.dumps({"type": "lingshu_halo", "mode": halo_mode}))
         await ws.send(json.dumps({"type": "llm", "emotion": emotion, "text": ""}))
