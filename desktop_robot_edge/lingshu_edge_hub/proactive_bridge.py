@@ -109,6 +109,7 @@ async def push_proactive_speech(
     halo_mode: str = "warm_white",
     bypass_cooldown: bool = False,
     device_id: str | None = None,
+    emotion: str = "",
 ) -> ProactiveRecord:
     """向开源小智 Python 后端推送主动播报任务（离线时优雅降级并记入历史，不崩服务）。"""
     now = time.monotonic()
@@ -141,6 +142,8 @@ async def push_proactive_speech(
     default_target = state_store.radar.voice_device_id or settings.default_device_id
     target = device_id or default_target
     payload = {"device_id": target, "event_type": event_type, "text": text, "halo_mode": halo_mode}
+    if emotion:
+        payload["emotion"] = emotion
     status = "unavailable"
     detail = "未确认语音服务接收"
 
@@ -176,8 +179,8 @@ async def push_proactive_speech(
                                         break
                         except Exception:
                             pass
-                    emotion = "shocked" if halo_mode == "red_flash" else "neutral"
-                    send_udp_wake_to_s3(halo_mode, emotion, text)
+                    wake_emo = emotion or ("sos" if halo_mode == "red_flash" else "greeting")
+                    send_udp_wake_to_s3(halo_mode, wake_emo, text)
                 if attempt == 6:
                     break
                 if attempt == 5 and reported == "tts_unavailable":

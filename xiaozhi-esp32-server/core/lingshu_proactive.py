@@ -181,7 +181,12 @@ async def report_ddsd_event_async(
 
 
 async def send_proactive_to_conn(
-    conn: Any, text: str, halo_mode: str = "warm_white", *, allow_text_only: bool = False,
+    conn: Any,
+    text: str,
+    halo_mode: str = "warm_white",
+    *,
+    allow_text_only: bool = False,
+    emotion_override: str = "",
 ) -> dict[str, Any]:
     """报告文本下发或 TTS 入队状态。"""
     ws = getattr(conn, "websocket", None)
@@ -199,7 +204,9 @@ async def send_proactive_to_conn(
     if ready:
         conn.sentence_id = sid
         conn.client_is_speaking = True
-    if halo_mode == "red_flash":
+    if emotion_override:
+        emotion = emotion_override.strip().lower()
+    elif halo_mode == "red_flash":
         emotion = "sos"
     else:
         from core.utils.textUtils import infer_emotion_from_text
@@ -261,7 +268,11 @@ async def handle_proactive_speak(request: Any) -> Any:
         return web.json_response({"ok": False, "delivery_status": "offline"}, status=503)
 
     result = await send_proactive_to_conn(
-        conn, text.strip(), body.get("halo_mode", "warm_white"), allow_text_only=body.get("allow_text_only") is True,
+        conn,
+        text.strip(),
+        body.get("halo_mode", "warm_white"),
+        allow_text_only=body.get("allow_text_only") is True,
+        emotion_override=str(body.get("emotion") or ""),
     )
     status = 202 if result["delivery_status"] == "queued" else 200 if result["ok"] else (
         503 if result["delivery_status"] in ("offline", "tts_unavailable", "busy") else 502
@@ -435,3 +446,122 @@ async def handle_hot_reload(request: Any) -> Any:
             "prompt_length": prompt_len or len(ws_server.config.get("prompt", "")),
         }
     )
+
+
+async def handle_demo_emotion(request: Any) -> Any:
+    """演示总控：毫秒级直接向在线 ESP32-S3 推送任意 30FPS 表情/场景动画（及可选光环/字幕）。"""
+    from aiohttp import web
+    from core.utils.textUtils import EMOTION_TO_EMOJI, VALID_EMOTIONS, send_emotion
+
+    if not _voice_api_allowed(request):
+        raise web.HTTPForbidden()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    emotion = str(body.get("emotion") or "happy").strip().lower()
+    if emotion not in VALID_EMOTIONS:
+        emotion = "happy"
+    halo_mode = str(body.get("halo_mode") or "").strip()
+    subtitle = str(body.get("subtitle") or "").strip()
+
+    pushed = 0
+    for conn in list(device_registry._conns.values()):
+        ws = getattr(conn, "websocket", None)
+        if ws is None:
+            continue
+        try:
+            if halo_mode:
+                await ws.send(json.dumps({"type": "lingshu_halo", "mode": halo_mode}))
+            await send_emotion(conn, emotion, emoji=EMOTION_TO_EMOJI.get(emotion, "🙂"), force=True)
+            if subtitle:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "tts",
+                            "state": "sentence_start",
+                            "text": subtitle,
+                            "session_id": getattr(conn, "session_id", ""),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            pushed += 1
+        except Exception as exc:
+            logger.warning("推送演示表情失败: %s", exc)
+    return web.json_response({"ok": pushed > 0, "emotion": emotion, "pushed_connections": pushed})
+
+
+async def handle_demo_play_music(request: Any) -> Any:
+    """演示总控：一键在 ESP32-S3 上触发全网零落盘在线点歌（含霓虹耳机频谱）或瞬时停止。"""
+    from aiohttp import web
+    from core.handle.abortHandle import handleAbortMessage
+    from core.utils.textUtils import send_emotion
+    from plugins_func.functions.play_music import play_music
+
+    if not _voice_api_allowed(request):
+        raise web.HTTPForbidden()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = str(body.get("action") or "play").strip().lower()
+    song_name = str(body.get("song_name") or "random").strip() or "random"
+
+    conns = list(device_registry._conns.values())
+    if not conns:
+        return web.json_response(
+            {"ok": False, "delivery_status": "offline", "error": "ESP32-S3 未连入语音会话"}, status=503
+        )
+
+    if action == "stop":
+        stopped = 0
+        for conn in conns:
+            try:
+                await handleAbortMessage(conn)
+                await send_emotion(conn, "neutral", force=True)
+                stopped += 1
+            except Exception as exc:
+                logger.warning("停止演示音乐失败: %s", exc)
+        return web.json_response({"ok": True, "action": "stop", "stopped_connections": stopped})
+
+    conn = conns[-1]
+    tts = getattr(conn, "tts", None)
+    if tts is None or getattr(tts, "tts_text_queue", None) is None:
+        return web.json_response({"ok": False, "error": "TTS 通道尚未就绪，请稍候 1 秒再试"}, status=503)
+    try:
+        if getattr(conn, "client_is_speaking", False) or getattr(conn, "is_playing_music", False):
+            await handleAbortMessage(conn)
+            await asyncio.sleep(0.08)
+        conn.client_abort = False
+        conn.sentence_id = uuid.uuid4().hex
+        conn.client_is_speaking = True
+        res = await play_music(conn, song_name=song_name, _direct_wrap=True)
+        from plugins_func.register import Action
+        detail = str(getattr(res, "result", "") or "")
+        spoken = str(getattr(res, "response", "") or "")
+        if getattr(res, "action", None) != Action.RECORD:
+            conn.client_is_speaking = False
+            conn.is_playing_music = False
+            return web.json_response(
+                {"ok": False, "action": "play", "song_name": song_name, "error": detail or "未找到可播歌曲"},
+                status=404,
+            )
+        if spoken:
+            asyncio.create_task(
+                report_chat_event_async("assistant", f"[演示点歌] {spoken}", "灵枢智护", getattr(conn, "device_id", ""))
+            )
+        return web.json_response(
+            {
+                "ok": True,
+                "action": "play",
+                "song_name": song_name,
+                "detail": detail,
+                "spoken": spoken,
+            }
+        )
+    except Exception as exc:
+        conn.client_is_speaking = False
+        conn.is_playing_music = False
+        logger.exception("演示点歌触发失败")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)

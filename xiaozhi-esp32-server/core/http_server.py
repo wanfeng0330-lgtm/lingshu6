@@ -3,7 +3,14 @@ from aiohttp import web
 from config.logger import setup_logging
 from core.api.ota_handler import OTAHandler
 from core.api.vision_handler import VisionHandler
-from core.lingshu_proactive import handle_proactive_speak, handle_list_devices, handle_set_voice, handle_hot_reload
+from core.lingshu_proactive import (
+    handle_demo_emotion,
+    handle_demo_play_music,
+    handle_hot_reload,
+    handle_list_devices,
+    handle_proactive_speak,
+    handle_set_voice,
+)
 
 TAG = __name__
 
@@ -78,6 +85,8 @@ class SimpleHttpServer:
                         web.get("/api/lingshu/devices", handle_list_devices),
                         web.post("/api/lingshu/set_voice", handle_set_voice),
                         web.post("/api/lingshu/hot_reload", handle_hot_reload),
+                        web.post("/api/lingshu/emotion", handle_demo_emotion),
+                        web.post("/api/lingshu/play_music", handle_demo_play_music),
                     ]
                 )
 

@@ -11,13 +11,15 @@ from collections import deque
 import logging
 import os
 import re
+import socket
 from ipaddress import IPv4Address, ip_address
 from secrets import compare_digest
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -306,6 +308,21 @@ async def require_lan_access(request: Request, call_next):
     if not edge_settings.device_token and request.method == "POST" and path in DEVICE_POST_PATHS:
         try:
             if ip_address(peer).is_private or ip_address(peer).is_loopback:
+                return await call_next(request)
+        except ValueError:
+            pass
+    # 评委演示遥控台（/demo 与 /api/demo/*）：未配置 LINGSHU_ADMIN_TOKEN 时允许同局域网手机/平板同源遥控
+    if not edge_settings.admin_token and (
+        (request.method == "GET" and path in ("/demo", "/favicon.ico", "/api/demo/readiness"))
+        or (request.method == "POST" and path.startswith("/api/demo/"))
+    ):
+        try:
+            peer_ip = ip_address(peer)
+            host = request.headers.get("host", "")
+            origin = request.headers.get("origin", "")
+            fetch_site = request.headers.get("sec-fetch-site", "")
+            same_origin = not origin or urlsplit(origin).netloc.lower() == host.lower()
+            if (peer_ip.is_private or peer_ip.is_loopback) and same_origin and fetch_site not in ("cross-site", "same-site"):
                 return await call_next(request)
         except ValueError:
             pass
@@ -1890,3 +1907,500 @@ async def delete_care_reminder(reminder_id: int) -> dict[str, Any]:
     if not ok:
         raise HTTPException(status_code=404, detail="提醒不存在")
     return {"ok": True, "deleted_id": reminder_id}
+
+
+# ==============================================================================
+# 8. 评委现场演示总控台 API（所有演示功能 100% 人工可控，支持电脑/手机无线遥控）
+# ==============================================================================
+class DemoEmotionIn(BaseModel):
+    emotion: str = "happy"
+    halo_mode: str = ""
+    subtitle: str = ""
+
+
+class DemoSpeakIn(BaseModel):
+    text: str
+    emotion: str = ""
+    halo_mode: str = "warm_white"
+
+
+class DemoMusicIn(BaseModel):
+    action: Literal["play", "stop"] = "play"
+    song_name: str = "青花瓷"
+
+
+class DemoVoiceSampleIn(BaseModel):
+    voice_query: str = "北京话"
+    speak_sample: bool = True
+
+
+class DemoSosIn(BaseModel):
+    active: bool = True
+
+
+class DemoDdsdIn(BaseModel):
+    ddsd_mode: Literal["off", "standard", "strict"] = "standard"
+
+
+class DemoQRingActionIn(BaseModel):
+    action: Literal["measure_now", "history_sync", "simulate_yellow", "simulate_green"] = "measure_now"
+
+
+class DemoMemoryResolveIn(BaseModel):
+    keyword: str = "头疼"
+    speak_confirm: bool = True
+
+
+class DemoProactiveNowIn(BaseModel):
+    kind: Literal["morning_briefing", "sedentary_companion", "ai_autonomous_scan"] = "morning_briefing"
+
+
+def _detect_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+@app.get("/demo", response_class=HTMLResponse, tags=["评委演示总控"])
+async def demo_remote_page() -> HTMLResponse:
+    """手机/平板/电脑直达「🎯 评委演示遥控台」独立遥控页面。"""
+    demo_file = STATIC_DIR / "demo.html"
+    if demo_file.exists():
+        return HTMLResponse(demo_file.read_text(encoding="utf-8"))
+    index = STATIC_DIR / "console.html"
+    if not index.exists():
+        return HTMLResponse("<h3>Demo console missing</h3>", status_code=404)
+    return HTMLResponse(index.read_text(encoding="utf-8"))
+
+
+@app.get("/api/demo/readiness", tags=["评委演示总控"])
+async def demo_readiness() -> dict[str, Any]:
+    s3_devices: list[dict[str, Any]] = []
+    try:
+        dev_url = edge_settings.xiaozhi_proactive_url.replace("/api/lingshu/speak", "/api/lingshu/devices")
+        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+            r = await client.get(dev_url, headers=bearer_headers(edge_settings.service_token))
+            if r.status_code == 200:
+                s3_devices = r.json().get("devices") or []
+    except Exception:
+        pass
+
+    q = state_store.qring
+    rad = state_store.radar
+    cs = get_console_settings()
+    rasc = evaluate_rasc(q, rad)
+    demo_snap = _demo_snapshot()
+    online_music_ok, online_src_name = _detect_online_lx_source()
+    local_songs = _list_local_music()
+    short_mems = memory_bridge.list_edge_memories(tier="short_term")
+    long_mems = memory_bridge.list_edge_memories(tier="long_term")
+    reminders = proactive_engine.list_reminders(only_enabled=True)
+    hr, spo2 = q.fresh_vitals()
+    lan_ip = _detect_lan_ip()
+
+    return {
+        "ok": True,
+        "lan_ip": lan_ip,
+        "lan_demo_url": f"http://{lan_ip}:8002/demo",
+        "s3_ws_online": len(s3_devices) > 0,
+        "s3_devices": s3_devices,
+        "radar_online": rad.online,
+        "radar_presence": rad.presence,
+        "radar_dist_cm": rad.distance_cm,
+        "c3_online": q.gateway_online(),
+        "c3_ip": _esp32_c3_gateway_ip,
+        "ring_connected": q.connected,
+        "ring_battery": q.battery_pct,
+        "ring_hr": hr if hr is not None else q.heart_rate_bpm,
+        "ring_spo2": spo2 if spo2 is not None else q.spo2_pct,
+        "rasc_level": rasc.level,
+        "rasc_code": rasc.code,
+        "rasc_summary": rasc.summary,
+        "demo_rasc_level": demo_snap["rasc"]["level"],
+        "demo_hr": demo_snap["heart_rate_bpm"],
+        "demo_spo2": demo_snap["spo2_pct"],
+        "online_music_enabled": online_music_ok,
+        "online_music_name": online_src_name,
+        "local_music_count": len(local_songs),
+        "short_memories": short_mems,
+        "long_memory_count": len(long_mems),
+        "reminders": reminders,
+        "ddsd_mode": cs.get("ddsd_mode", "standard"),
+        "active_voice": cs["active_voice_info"]["name"],
+        "active_voice_id": cs["active_voice_info"]["id"],
+        "halo_mode": state_store.halo_mode,
+        "sos_active": bool(state_store.ring_sos_active or state_store.manual_estop_latched),
+    }
+
+
+@app.post("/api/demo/prepare", tags=["评委演示总控"])
+async def demo_prepare_stage() -> dict[str, Any]:
+    """一键演练复位：解除遗留红警、复位演示体征、确保短期头疼随访记忆就绪、热同步小智上下文。"""
+    ring_sos.cancel()
+    demo_ring_sos.cancel()
+    state_store.ring_sos_active = False
+    state_store.manual_estop_latched = False
+    state_store.halo_mode = "warm_white"
+    event_bus.publish("ring_sos", {"active": False, "reason": "demo_prepare"})
+    event_bus.publish("demo_sos", {"active": False, "reason": "demo_prepare"})
+    if not state_store.radar.cr5_workbench_active:
+        await simulate_vitals(VitalsSimulateIn(heart_rate_bpm=76, spo2_pct=98, battery_pct=88))
+
+    # 确保有一条适合随访的短期不适记忆（若上次演练删掉了则自动补种并重置随访冷却）
+    existing_short = [m for m in memory_bridge.list_edge_memories(tier="short_term") if "头疼" in m.get("content", "") or "头痛" in m.get("content", "")]
+    aged_ts = (datetime.now(RING_TIMEZONE) - timedelta(hours=3)).isoformat(timespec="seconds")
+    if existing_short:
+        items = memory_bridge._load_edge_items()
+        for it in items:
+            if int(it.get("id", -1)) == int(existing_short[0]["id"]):
+                it["last_followup_at"] = ""
+                it["followup_count"] = 0
+                it["updated_at"] = aged_ts
+        memory_bridge._save_edge_items(items)
+        seeded = memory_bridge.get_edge_memory(int(existing_short[0]["id"]))
+    else:
+        seeded = memory_bridge.upsert_edge_memory(
+            content="今天头疼不太舒服",
+            kind="symptom",
+            tier="short_term",
+            tags="演示随访,头痛",
+            source="console_manual",
+        )
+        items = memory_bridge._load_edge_items()
+        for it in items:
+            if int(it.get("id", -1)) == int(seeded["id"]):
+                it["updated_at"] = aged_ts
+        memory_bridge._save_edge_items(items)
+        event_bus.publish("memory_added", seeded)
+
+    asyncio.create_task(_trigger_xiaozhi_hot_reload(refresh_context_only=True))
+    return {"ok": True, "message": "演练环境已复位：红警已清零，演示体征已归绿，短期头疼随访记忆已就绪", "seeded_memory": seeded}
+
+
+@app.post("/api/demo/ddsd", tags=["评委演示总控"])
+async def demo_set_ddsd_mode(req: DemoDdsdIn) -> dict[str, Any]:
+    saved = save_console_settings(ddsd_mode=req.ddsd_mode)
+    hot = await _trigger_xiaozhi_hot_reload(refresh_context_only=False)
+    event_bus.publish(
+        "settings_upd",
+        {
+            "active_voice": saved["active_voice_info"]["name"],
+            "llm_module": saved["llm_module"],
+            "ddsd_mode": saved["ddsd_mode"],
+            "hot_reload": hot,
+        },
+    )
+    return {"ok": True, "ddsd_mode": saved["ddsd_mode"], "hot_reload": hot}
+
+
+@app.post("/api/demo/qring_action", tags=["评委演示总控"])
+async def demo_qring_action(req: DemoQRingActionIn) -> dict[str, Any]:
+    if req.action == "measure_now":
+        return await qring_measure_now(measure_spo2=True)
+    if req.action == "history_sync":
+        return await trigger_qring_cache_sync()
+    if req.action == "simulate_yellow":
+        snap = await simulate_vitals(VitalsSimulateIn(heart_rate_bpm=118, spo2_pct=95, battery_pct=86))
+        await push_proactive_speech(
+            event_type="demo_rasc_yellow",
+            text="注意啦，模拟监测到心率偏高到 118 次每分，RASC 安全护栏已自动降级为黄灯预警，建议先深呼吸歇一歇，暂缓高强度热敷。",
+            halo_mode="amber",
+            bypass_cooldown=True,
+            emotion="confused",
+        )
+        return {"ok": True, "action": req.action, "demo": snap}
+    snap = await simulate_vitals(VitalsSimulateIn(heart_rate_bpm=76, spo2_pct=98, battery_pct=88))
+    await push_proactive_speech(
+        event_type="demo_rasc_green",
+        text="太好了，模拟体征已恢复正常，心率 76、血氧 98%，RASC 安全护栏已切回绿灯安全通行状态！",
+        halo_mode="warm_white",
+        bypass_cooldown=True,
+        emotion="happy",
+    )
+    return {"ok": True, "action": req.action, "demo": snap}
+
+
+@app.post("/api/demo/memory_resolve", tags=["评委演示总控"])
+async def demo_memory_resolve(req: DemoMemoryResolveIn) -> dict[str, Any]:
+    kw = (req.keyword or "头疼").strip()
+    deleted = memory_bridge.resolve_memories(
+        keyword=kw,
+        short_term_only=True,
+        fallback_recent_asked=True,
+    )
+    for rec in deleted:
+        event_bus.publish(
+            "memory_deleted",
+            {"id": rec["id"], "content": rec["content"], "reason": "demo_resolved"},
+        )
+    if deleted:
+        asyncio.create_task(_trigger_xiaozhi_hot_reload(refresh_context_only=True))
+    speak_status = None
+    if req.speak_confirm:
+        if deleted:
+            titles = "、".join(d.get("content", "") for d in deleted[:2])
+            line = f"太好啦！听说您已经舒服多了，我顺手把刚才那条短期记录「{titles}」自动删掉啦，长期健康档案都稳稳留着呢！"
+            emo = "happy"
+        else:
+            line = "当前没有待销项的短期不适记录啦，说明您今天状态挺不错！"
+            emo = "relaxed"
+        rec = await push_proactive_speech(
+            event_type="demo_memory_resolved",
+            text=line,
+            halo_mode="warm_white",
+            bypass_cooldown=True,
+            emotion=emo,
+        )
+        speak_status = rec.delivery_status
+    return {"ok": True, "deleted": deleted, "count": len(deleted), "speak_status": speak_status}
+
+
+@app.post("/api/demo/proactive_now", tags=["评委演示总控"])
+async def demo_proactive_now(req: DemoProactiveNowIn) -> dict[str, Any]:
+    if req.kind == "morning_briefing":
+        return await proactive_engine.trigger_morning_briefing(force=True)
+    if req.kind == "sedentary_companion":
+        return await proactive_engine.trigger_sedentary_companion(force=True)
+    return await proactive_engine.trigger_ai_autonomous_scan(force=True)
+
+
+@app.post("/api/demo/medication_ack", tags=["评委演示总控"])
+async def demo_medication_ack() -> dict[str, Any]:
+    rec = proactive_engine.acknowledge_reminder(keyword="药")
+    if rec is None:
+        unacked = [r for r in proactive_engine.list_reminders(only_enabled=True) if r.get("category") == "medication" and not r.get("acked_today")]
+        if unacked:
+            rec = proactive_engine.acknowledge_reminder(reminder_id=int(unacked[0]["id"]))
+    if rec is None:
+        return {"ok": False, "message": "今天所有吃药提醒都已打卡完成啦", "adherence": proactive_engine.get_adherence_summary()}
+    sp = await push_proactive_speech(
+        event_type="demo_medication_acked",
+        text=f"收到！今天的「{rec['title']}」已经帮您打卡完成啦，按时吃药真棒，记得多喝两口温水哦！",
+        halo_mode="warm_white",
+        bypass_cooldown=True,
+        emotion="happy",
+    )
+    return {
+        "ok": True,
+        "reminder": rec,
+        "adherence": proactive_engine.get_adherence_summary(),
+        "delivery_status": sp.delivery_status,
+    }
+
+
+@app.post("/api/demo/emotion", tags=["评委演示总控"])
+async def demo_set_emotion(req: DemoEmotionIn) -> dict[str, Any]:
+    emo = (req.emotion or "happy").strip().lower()
+    halo = (req.halo_mode or ("red_flash" if emo == "sos" else "warm_white")).strip()
+    url = edge_settings.xiaozhi_proactive_url.replace("/api/lingshu/speak", "/api/lingshu/emotion")
+    pushed = 0
+    try:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            r = await client.post(
+                url,
+                json={"emotion": emo, "halo_mode": halo, "subtitle": req.subtitle},
+                headers=bearer_headers(edge_settings.service_token),
+            )
+            if r.status_code == 200:
+                pushed = int(r.json().get("pushed_connections") or 0)
+    except Exception:
+        pass
+
+    udp_sent = False
+    if pushed == 0:
+        # 若 ESP32-S3 当前处于待命态未连 WS，直接通过 UDP 9002 毫秒级唤醒并切表情！
+        udp_sent = send_udp_wake_to_s3(halo, emo, req.subtitle or "")
+    return {"ok": pushed > 0 or udp_sent, "emotion": emo, "pushed_ws": pushed, "woke_udp": udp_sent}
+
+
+@app.post("/api/demo/speak", tags=["评委演示总控"])
+async def demo_speak_now(req: DemoSpeakIn) -> dict[str, Any]:
+    txt = (req.text or "").strip()
+    if not txt:
+        raise HTTPException(status_code=400, detail="播报内容不能为空")
+    rec = await push_proactive_speech(
+        event_type="demo_director",
+        text=txt,
+        halo_mode=req.halo_mode or "warm_white",
+        bypass_cooldown=True,
+        emotion=req.emotion or "",
+    )
+    return {
+        "ok": rec.delivered_to_xiaozhi or rec.delivery_status == "text_only",
+        "delivery_status": rec.delivery_status,
+        "detail": rec.detail,
+        "text": txt,
+    }
+
+
+@app.post("/api/demo/music", tags=["评委演示总控"])
+async def demo_music_control(req: DemoMusicIn) -> dict[str, Any]:
+    url = edge_settings.xiaozhi_proactive_url.replace("/api/lingshu/speak", "/api/lingshu/play_music")
+    headers = bearer_headers(edge_settings.service_token)
+    payload = {"action": req.action, "song_name": (req.song_name or "random").strip() or "random"}
+
+    async with httpx.AsyncClient(timeout=14.0, trust_env=False) as client:
+        for attempt in range(6):
+            try:
+                r = await client.post(url, json=payload, headers=headers)
+            except Exception as exc:
+                return {"ok": False, "error": f"连接语音服务失败: {exc}"}
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code == 503 and req.action == "play" and attempt == 0:
+                send_udp_wake_to_s3("warm_white", "music", f"正在点播《{payload['song_name']}》")
+            elif r.status_code != 503:
+                try:
+                    return r.json()
+                except Exception:
+                    return {"ok": False, "error": f"HTTP {r.status_code}"}
+            await asyncio.sleep(0.6)
+    return {"ok": False, "error": "ESP32-S3 当前处于待命或未连网，请先喊一声“小灵小灵”或按机身键唤醒后再试"}
+
+
+@app.post("/api/demo/voice_sample", tags=["评委演示总控"])
+async def demo_switch_voice_and_speak(req: DemoVoiceSampleIn) -> dict[str, Any]:
+    q = (req.voice_query or "北京话").strip()
+    matched = VOICE_BY_ID.get(q) or match_voice(q)
+    if not matched:
+        raise HTTPException(status_code=404, detail=f"未匹配到声线: {q}")
+    saved = save_console_settings(voice_id=matched["id"])
+    hot = await _trigger_xiaozhi_hot_reload(refresh_context_only=False)
+    event_bus.publish(
+        "settings_upd",
+        {
+            "active_voice": saved["active_voice_info"]["name"],
+            "llm_module": saved["llm_module"],
+            "ddsd_mode": saved["ddsd_mode"],
+            "hot_reload": hot,
+        },
+    )
+
+    sample_lines = {
+        "Dylan": "得嘞各位评委老师好！咱现在切到地道北京话了，听着还带劲儿不？",
+        "Sunny": "各位评委老师好嘛！我现在换成四川话喽，是不是听起来巴适得很呀？",
+        "Kiki": "各位评委老师好呀！宜家已经切换做粤语啦，请多多指教！",
+        "Jada": "各位评委老师好呀，现在已经切换到上海话啦，听起来灵伐？",
+        "Peter": "各位评委老师您吉祥！咱这就切到天津话了，听着是不是特喜庆特乐呵？",
+        "zh-CN-liaoning-XiaobeiNeural": "各位评委老师好呀！咱这就切到东北话了，老热情老接地气了！",
+        "Cherry": "各位评委老师好，我现在切换回温暖自然的普通话啦，随时听候您的提问。",
+        "Vivian": "哈喽各位评委老师！我现在换成元气满满的小智同款女声啦，请多多关照！",
+    }
+    speak_res = None
+    if req.speak_sample:
+        line = sample_lines.get(matched["id"], f"各位评委老师好，我已经实时切换成{matched['name']}啦！")
+        rec = await push_proactive_speech(
+            event_type="demo_voice_switch",
+            text=line,
+            halo_mode="warm_white",
+            bypass_cooldown=True,
+            emotion="winking",
+        )
+        speak_res = rec.delivery_status
+    return {"ok": True, "voice": matched, "speak_status": speak_res, "hot_reload": hot}
+
+
+@app.post("/api/demo/memory_followup_now", tags=["评委演示总控"])
+async def demo_memory_followup_now() -> dict[str, Any]:
+    """一键演示“主动问询短期头疼症状 -> 用户答不疼了自动删记忆”闭环！"""
+    syms = [m for m in memory_bridge.list_edge_memories(tier="short_term") if m.get("is_symptom")]
+    if not syms:
+        sym = memory_bridge.upsert_edge_memory(
+            content="今天头疼不太舒服",
+            kind="symptom",
+            tier="short_term",
+            tags="演示随访,头痛",
+            source="console_manual",
+        )
+        event_bus.publish("memory_added", sym)
+    else:
+        sym = syms[0]
+
+    speech = f"对了，之前听您说「{sym['content']}」，现在好些了吗、还疼不疼呀？要是已经好利索了跟我说一声，我顺手把这条临时记录给您删掉！"
+    rec = await push_proactive_speech(
+        event_type="demo_symptom_followup",
+        text=speech,
+        halo_mode="warm_white",
+        bypass_cooldown=True,
+        emotion="loving",
+    )
+    memory_bridge.mark_followup_asked(int(sym["id"]))
+    return {
+        "ok": rec.delivered_to_xiaozhi or rec.delivery_status == "text_only",
+        "delivery_status": rec.delivery_status,
+        "memory": sym,
+        "speech": speech,
+    }
+
+
+@app.post("/api/demo/medication_now", tags=["评委演示总控"])
+async def demo_medication_now() -> dict[str, Any]:
+    """一键演示到点吃药主动提醒（无需等倒计时），同步建好今日待打卡吃药任务供后续语音打卡。"""
+    existing = [r for r in proactive_engine.list_reminders(only_enabled=True) if r.get("category") == "medication" and not r.get("acked_today")]
+    if existing:
+        rem = existing[0]
+    else:
+        now_hm = datetime.now(RING_TIMEZONE).strftime("%H:%M")
+        rem = proactive_engine.create_reminder(
+            title="吃降压药",
+            remind_time=now_hm,
+            content="饭后温水服一片",
+            category="medication",
+            repeat_type="daily",
+            priority="high",
+            require_ack=True,
+            created_by="demo_console",
+        )
+    speech = f"到点啦！现在该「{rem['title']}」了，记得用温水服下哦。吃完跟我说一声「我吃过药了」，我马上帮您打卡！"
+    rec = await push_proactive_speech(
+        event_type="demo_medication_due",
+        text=speech,
+        halo_mode="amber",
+        bypass_cooldown=True,
+        emotion="medicine",
+    )
+    return {
+        "ok": rec.delivered_to_xiaozhi or rec.delivery_status == "text_only",
+        "delivery_status": rec.delivery_status,
+        "reminder": rem,
+        "speech": speech,
+    }
+
+
+@app.post("/api/demo/sos_toggle", tags=["评委演示总控"])
+async def demo_sos_toggle(req: DemoSosIn) -> dict[str, Any]:
+    if req.active:
+        state_store.ring_sos_active = True
+        state_store.halo_mode = "red_flash"
+        msg = "检测到指环三击紧急呼救！已启动 10 秒防误触倒计时，如果误碰请直接说「取消」！"
+        event_bus.publish("ring_sos", {"active": True, "countdown_sec": 10, "message": msg})
+        rec = await push_proactive_speech(
+            event_type="ring_sos",
+            text=msg,
+            halo_mode="red_flash",
+            bypass_cooldown=True,
+            emotion="sos",
+        )
+        return {"ok": True, "active": True, "delivery_status": rec.delivery_status}
+
+    ring_sos.cancel()
+    demo_ring_sos.cancel()
+    state_store.ring_sos_active = False
+    state_store.manual_estop_latched = False
+    state_store.halo_mode = "warm_white"
+    event_bus.publish("ring_sos", {"active": False, "message": "已解除紧急呼救，恢复暖白安全状态"})
+    event_bus.publish("demo_sos", {"active": False})
+    rec = await push_proactive_speech(
+        event_type="sos_cancelled",
+        text="好的，紧急呼救已取消，我已恢复暖白安全守候状态，请放心！",
+        halo_mode="warm_white",
+        bypass_cooldown=True,
+        emotion="relaxed",
+    )
+    return {"ok": True, "active": False, "delivery_status": rec.delivery_status}

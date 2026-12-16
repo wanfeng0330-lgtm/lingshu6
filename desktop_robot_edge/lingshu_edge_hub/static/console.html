@@ -152,6 +152,9 @@
         <small>V5.2 零重启热更新 · 对标 xiaozhi.me</small>
       </div>
     </div>
+    <button class="nav-item" id="nav-btn-demo" onclick="switchTab('demo', this)">
+      <span>🎯 评委演示遥控台</span><span class="nav-badge" style="background:#ef4444;color:#fff;">导演台</span>
+    </button>
     <button class="nav-item active" onclick="switchTab('overview', this)">
       <span>📊 设备、体征与实时对话</span><span class="nav-badge" id="nav-dev-cnt">0 在线</span>
     </button>
@@ -673,6 +676,11 @@
         </div>
       </div>
     </section>
+
+    <!-- TAB 8: 评委演示总控遥控台（与独立手机遥控页 /demo 共享同一套页面） -->
+    <section id="tab-demo" class="section">
+      <iframe id="demo-iframe" data-src="/demo?embed=1" style="width:100%;height:1520px;border:none;background:transparent;display:block;"></iframe>
+    </section>
   </main>
 
   <div class="toast" id="toast"></div>
@@ -707,6 +715,7 @@ function switchTab(id, btn) {
   document.getElementById('tab-' + id).classList.add('active');
   if (btn) btn.classList.add('active');
   const titles = {
+    demo: '🎯 评委演示总控遥控台（全真机一键掌控）',
     overview: '设备、体征与实时对话',
     qring: 'QRing 全天健康档案（每半小时 · 仿 QRing App）',
     proactive: 'AI 主动健康与生活关怀调度引擎（对标 GPT Dots）',
@@ -716,6 +725,10 @@ function switchTab(id, btn) {
     kb: '本地开源中医知识库 RAG'
   };
   document.getElementById('page-title').textContent = titles[id] || '';
+  if (id === 'demo') {
+    const f = document.getElementById('demo-iframe');
+    if (f && !f.src) f.src = f.dataset.src;
+  }
   if (id === 'qring') loadQringHistory();
   if (id === 'proactive') loadProactiveState();
   if (id === 'kb') loadKB();
@@ -2131,6 +2144,9 @@ async function refreshAll() {
 
 initSSE();
 refreshAll();
+if (new URLSearchParams(location.search).get('tab') === 'demo') {
+  switchTab('demo', document.getElementById('nav-btn-demo'));
+}
 setInterval(refreshOverview, 8000);
 setInterval(renderSafetyBanner, 1000);
 setInterval(renderDemo, 1000);

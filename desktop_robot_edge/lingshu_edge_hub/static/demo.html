@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>🎯 灵枢智护 · 评委演示遥控台</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --border: #e5eaf0;
+    --text: #182230;
+    --muted: #64748b;
+    --primary: #2563eb;
+    --primary-soft: #eff6ff;
+    --teal: #0d9488;
+    --teal-soft: #f0fdfa;
+    --green: #16a34a;
+    --green-soft: #dcfce7;
+    --amber: #d97706;
+    --amber-soft: #fef3c7;
+    --red: #dc2626;
+    --red-soft: #fee2e2;
+    --purple: #7c3aed;
+    --purple-soft: #f5f3ff;
+    --radius: 14px;
+    --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 16px;
+    max-width: 1260px;
+    margin: 0 auto;
+    line-height: 1.5;
+  }
+  body.embed {
+    padding: 2px 2px 24px;
+    max-width: 100%;
+    background: transparent;
+  }
+
+  .header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 55%, #0d9488 100%);
+    color: #fff; padding: 16px 20px; border-radius: var(--radius); margin-bottom: 14px;
+    box-shadow: 0 6px 20px rgba(37, 99, 235, 0.22);
+  }
+  .header h1 { font-size: 19px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+  .header small { display: block; font-size: 12px; opacity: 0.9; margin-top: 2px; }
+  .header-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn-glass {
+    background: rgba(255,255,255,0.18); color: #fff; border: 1px solid rgba(255,255,255,0.35);
+    padding: 8px 13px; border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s;
+  }
+  .btn-glass:hover { background: rgba(255,255,255,0.28); }
+  .btn-glass.warn { background: #ef4444; border-color: #fca5a5; }
+  .btn-glass.warn:hover { background: #dc2626; }
+
+  .status-bar {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px 16px; margin-bottom: 14px; box-shadow: var(--shadow);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 11px; border-radius: 99px; font-size: 12px; font-weight: 700;
+    border: 1px solid var(--border); background: #f8fafc; color: #334155;
+  }
+  .pill.green { background: var(--green-soft); color: #15803d; border-color: #bbf7d0; }
+  .pill.yellow { background: var(--amber-soft); color: #b45309; border-color: #fde68a; }
+  .pill.red { background: var(--red-soft); color: #b91c1c; border-color: #fecaca; animation: sosPulse 1.2s infinite; }
+  .pill.blue { background: var(--primary-soft); color: #1d4ed8; border-color: #bfdbfe; }
+  @keyframes sosPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(220,38,38,0.35); } 50% { box-shadow: 0 0 0 6px rgba(220,38,38,0); } }
+
+  .lan-tip {
+    font-size: 12px; color: #1e40af; background: #eff6ff; border: 1px dashed #93c5fd;
+    padding: 6px 11px; border-radius: 9px; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .lan-tip code { font-weight: 700; font-family: ui-monospace, Consolas, monospace; color: #1d4ed8; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px 18px; margin-bottom: 14px; box-shadow: var(--shadow);
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .step-title { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 800; color: var(--text); }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 26px; height: 26px; padding: 0 8px; border-radius: 8px;
+    background: var(--primary-soft); color: var(--primary); font-size: 12px; font-weight: 800;
+  }
+  .step-num.red { background: var(--red-soft); color: var(--red); }
+  .step-num.teal { background: var(--teal-soft); color: var(--teal); }
+  .step-num.purple { background: var(--purple-soft); color: var(--purple); }
+  .step-num.amber { background: var(--amber-soft); color: var(--amber); }
+
+  .judge-tip {
+    font-size: 12px; color: var(--muted); background: #f8fafc; border-left: 3px solid var(--teal);
+    padding: 6px 10px; border-radius: 0 8px 8px 0; margin-bottom: 12px;
+  }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+  @media (max-width: 760px) {
+    body { padding: 10px; }
+    .grid-2 { grid-template-columns: 1fr; }
+    .header h1 { font-size: 17px; }
+  }
+
+  .emo-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px;
+  }
+  .emo-btn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    padding: 9px 6px; border-radius: 11px; border: 1.5px solid var(--border); background: #fff;
+    cursor: pointer; transition: all 0.14s; font-family: inherit;
+  }
+  .emo-btn:hover { border-color: var(--primary); background: var(--primary-soft); transform: translateY(-1px); }
+  .emo-btn.active { border-color: var(--primary); background: #dbeafe; box-shadow: 0 0 0 3px rgba(37,99,235,0.14); }
+  .emo-btn.danger { border-color: #fecaca; background: #fff5f5; }
+  .emo-btn.danger:hover { background: #fee2e2; border-color: var(--red); }
+  .emo-icon { font-size: 21px; line-height: 1.1; }
+  .emo-label { font-size: 12px; font-weight: 700; color: #334155; }
+
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 700;
+    cursor: pointer; border: 1.5px solid transparent; transition: all 0.14s; font-family: inherit;
+  }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.55; cursor: wait; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-teal { background: var(--teal); color: #fff; }
+  .btn-teal:hover { background: #0f766e; }
+  .btn-green { background: var(--green); color: #fff; }
+  .btn-green:hover { background: #15803d; }
+  .btn-amber { background: #f59e0b; color: #fff; }
+  .btn-amber:hover { background: #d97706; }
+  .btn-red { background: var(--red); color: #fff; }
+  .btn-red:hover { background: #b91c1c; }
+  .btn-outline { background: #fff; border-color: #cbd5e1; color: #334155; }
+  .btn-outline:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .btn-outline.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,0.12); }
+  .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+  .btn-lg { padding: 12px 18px; font-size: 14px; border-radius: 11px; flex: 1; min-width: 170px; }
+
+  input[type="text"], select, textarea {
+    width: 100%; padding: 9px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px;
+    font-size: 13px; color: var(--text); background: #fff; font-family: inherit;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12);
+  }
+
+  .chip-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+  .chip {
+    padding: 6px 12px; border-radius: 99px; font-size: 12px; font-weight: 700;
+    border: 1.5px solid #cbd5e1; background: #fff; color: #334155; cursor: pointer; transition: all 0.14s;
+  }
+  .chip:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .chip.active { border-color: var(--primary); background: var(--primary); color: #fff; }
+
+  .mini-box {
+    background: #f8fafc; border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 12px; font-size: 12px; color: #334155; margin-top: 10px;
+  }
+  .mem-tag {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+    border-radius: 99px; font-size: 11px; font-weight: 700; margin: 3px 4px 3px 0;
+    background: var(--amber-soft); color: #b45309; border: 1px solid #fde68a;
+  }
+  .mem-tag.ok { background: var(--green-soft); color: #15803d; border-color: #bbf7d0; }
+
+  .log-strip {
+    font-size: 12px; color: #475569; margin-top: 10px; padding: 8px 12px;
+    background: #f1f5f9; border-radius: 9px; min-height: 34px; display: flex; align-items: center; gap: 8px;
+  }
+
+  .toast {
+    position: fixed; right: 18px; bottom: 18px; z-index: 9999;
+    background: #0f172a; color: #fff; padding: 11px 16px; border-radius: 11px;
+    font-size: 13px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.24);
+    opacity: 0; transform: translateY(12px); transition: all 0.2s; pointer-events: none; max-width: 90vw;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+
+  <!-- 独立页面顶栏（嵌入 console.html 时自动精简） -->
+  <div class="header" id="top-header">
+    <div>
+      <h1>🎯 灵枢智护 · 评委演示总控遥控台</h1>
+      <small>全真机联动 · 每一项核心亮点均可由你一键精准掌控（支持手机无线遥控）</small>
+    </div>
+    <div class="header-actions">
+      <button class="btn-glass" onclick="prepareDemo(this)">🔄 一键开演复位</button>
+      <button class="btn-glass warn" onclick="stopMusicNow(this)">⏹ 秒停音乐</button>
+      <a class="btn-glass" id="back-console-link" href="/">📊 返回完整智控台</a>
+    </div>
+  </div>
+
+  <!-- 实时绿灯自检状态栏 -->
+  <div class="status-bar">
+    <div class="pills" id="readiness-pills">
+      <span class="pill">⏳ 正在检测硬件与服务状态...</span>
+    </div>
+    <div class="row">
+      <div class="lan-tip" id="lan-url-box" style="display:none;">
+        <span>📱 手机遥控：</span>
+        <code id="lan-url-text">http://127.0.0.1:8002/demo</code>
+        <button class="btn btn-outline btn-sm" style="padding:3px 8px;" onclick="copyLanUrl()">复制</button>
+      </div>
+      <button class="btn btn-primary btn-sm" id="embed-prepare-btn" style="display:none;" onclick="prepareDemo(this)">🔄 一键开演复位</button>
+      <button class="btn btn-red btn-sm" id="embed-stop-btn" style="display:none;" onclick="stopMusicNow(this)">⏹ 秒停音乐</button>
+      <button class="btn btn-outline btn-sm" onclick="refreshReadiness(true)">刷新状态</button>
+    </div>
+  </div>
+
+  <!-- 板块 A：20 款 30FPS 活物表情 & 场景一键遥控板 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="step-title">
+        <span class="step-num purple">表情墙</span>
+        <span>🎭 30FPS 活物表情 & 场景一键切屏（真机 ST7789 实时渲染）</span>
+      </div>
+      <span style="font-size:12px;color:var(--muted);">点哪个按钮，ESP32-S3 屏幕瞬间切换对应 30FPS 动画</span>
+    </div>
+    <div class="emo-grid" id="emo-grid"></div>
+  </div>
+
+  <!-- 板块 B：7 步评委演示剧本导演台 -->
+  <div class="grid-2">
+
+    <!-- Step 1: 迎宾与自由开口提词器 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="step-title">
+          <span class="step-num">Step 1</span>
+          <span>🗣️ 开场迎宾 & 自由开口提词器</span>
+        </div>
+      </div>
+      <div class="judge-tip">💡 看点：展示 ES8311+ES7210 音频输出、实时 PCM 口型联动，可随时替小灵说任何评委想听的台词。</div>
+      <div class="row" style="margin-bottom:10px;">
+        <button class="btn btn-primary btn-sm" onclick="speakPreset('welcome', this)">👋 一键向评委问好</button>
+        <button class="btn btn-teal btn-sm" onclick="speakPreset('arch', this)">🏗️ 一句话讲核心亮点</button>
+        <button class="btn btn-outline btn-sm" onclick="speakPreset('thanks', this)">🙏 结束致谢评委</button>
+      </div>
+      <textarea id="custom-speak-text" rows="2" placeholder="输入任何想让小灵立刻说的话（如：评委老师您好，我可以现场为您查一下中医养生建议）...">各位评委老师好！我是灵枢智护桌面康养伴侣小灵，30帧活物表情、毫米波雷达、智能指环和全本地记忆引擎已经全部就绪，请老师们检阅！</textarea>
+      <div class="row" style="margin-top:9px;">
+        <select id="custom-speak-emo" style="width:155px;">
+          <option value="greeting">👋 迎宾 (greeting)</option>
+          <option value="happy" selected>😊 开心 (happy)</option>
+          <option value="loving">🥰 宠溺 (loving)</option>
+          <option value="winking">😉 眨眼 (winking)</option>
+          <option value="cool">😎 酷帅 (cool)</option>
+          <option value="thinking">🤔 思考 (thinking)</option>
+          <option value="neutral">🙂 自然 (neutral)</option>
+        </select>
+        <button class="btn btn-primary" style="flex:1;" onclick="speakCustom(this)">🗣️ 立刻让小灵开口说</button>
+      </div>
+    </div>
+
+    <!-- Step 2: 智能防插嘴 + 8 方言热切试音 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="step-title">
+          <span class="step-num teal">Step 2</span>
+          <span>🎙️ 智能防插嘴 (DDSD) & 方言零重启热切</span>
+        </div>
+      </div>
+      <div class="judge-tip">💡 看点：展示展会嘈杂现场防误触能力（严格档拦截旁白），并现场 1 秒热切换多种超拟人方言。</div>
+      <div style="font-size:12px;font-weight:700;color:#475569;margin-bottom:6px;">智能防插嘴档位（实时生效）：</div>
+      <div class="row" style="margin-bottom:12px;" id="ddsd-btns">
+        <button class="btn btn-outline btn-sm" data-ddsd="off" onclick="setDdsd('off', this)">🟢 关闭（全响应）</button>
+        <button class="btn btn-outline btn-sm" data-ddsd="standard" onclick="setDdsd('standard', this)">🔵 标准（推荐）</button>
+        <button class="btn btn-outline btn-sm" data-ddsd="strict" onclick="setDdsd('strict', this)">🟠 严格（嘈杂展台）</button>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+        <span style="font-size:12px;font-weight:700;color:#475569;">一键热切方言声线：</span>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="voice-auto-speak" checked /> 切换后立刻试说一句
+        </label>
+      </div>
+      <div class="chip-row" id="voice-chips">
+        <button class="chip" data-vid="Dylan" onclick="switchVoice('北京话', this)">🏮 北京话·晓东</button>
+        <button class="chip" data-vid="Sunny" onclick="switchVoice('四川话', this)">🐼 四川话·晴儿</button>
+        <button class="chip" data-vid="Kiki" onclick="switchVoice('粤语', this)">🌆 粤语·阿清</button>
+        <button class="chip" data-vid="Jada" onclick="switchVoice('上海话', this)">🏙️ 上海话·阿珍</button>
+        <button class="chip" data-vid="Peter" onclick="switchVoice('天津话', this)">🎭 天津话·彼得</button>
+        <button class="chip" data-vid="zh-CN-liaoning-XiaobeiNeural" onclick="switchVoice('东北话', this)">❄️ 东北话·晓北</button>
+        <button class="chip" data-vid="Cherry" onclick="switchVoice('Cherry', this)">🌸 温暖女声·芊悦</button>
+        <button class="chip" data-vid="Vivian" onclick="switchVoice('Vivian', this)">✨ 小智元气·十三</button>
+      </div>
+    </div>
+
+    <!-- Step 3: 零落盘在线点歌 + 霓虹耳机律动 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="step-title">
+          <span class="step-num purple">Step 3</span>
+          <span>🎵 零落盘在线点歌 & 霓虹耳机频谱</span>
+        </div>
+      </div>
+      <div class="judge-tip">💡 看点：不占磁盘空间、流式实时解码播歌，屏幕自动切霓虹耳机+7根跳动频谱；防误打断（喊“小灵小灵”或按红钮毫秒级停歌）。</div>
+      <div class="chip-row">
+        <button class="chip" onclick="pickSong('青花瓷')">青花瓷</button>
+        <button class="chip" onclick="pickSong('稻香')">稻香</button>
+        <button class="chip" onclick="pickSong('甜蜜蜜')">甜蜜蜜</button>
+        <button class="chip" onclick="pickSong('海阔天空')">海阔天空</button>
+        <button class="chip" onclick="pickSong('月亮代表我的心')">月亮代表我的心</button>
+        <button class="chip" onclick="pickSong('random')">🎲 随机来一首</button>
+      </div>
+      <div class="row">
+        <input type="text" id="song-name-input" value="青花瓷" placeholder="输入任意歌名或歌手..." style="flex:1;min-width:140px;" />
+        <button class="btn btn-primary" onclick="playMusicNow(this)">▶️ 在线播放</button>
+        <button class="btn btn-red" onclick="stopMusicNow(this)">⏹ 立刻停歌</button>
+      </div>
+    </div>
+
+    <!-- Step 4: 分层记忆 + 主动随访 + 自动删短期记忆 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="step-title">
+          <span class="step-num amber">Step 4</span>
+          <span>🧠 分层记忆随访 & 康复自动销项闭环</span>
+        </div>
+      </div>
+      <div class="judge-tip">💡 看点：按①→②→③依次演示：短期不适记忆主动随访 → 用户说“不头疼了”自动删除短期记录 → 长期慢病档案永久保留。</div>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn btn-outline btn-sm" onclick="prepareDemo(this)">① 补种「今天头疼」短期记忆</button>
+        <button class="btn btn-amber btn-sm" onclick="followupMemoryNow(this)">② 发起头疼随访问询</button>
+        <button class="btn btn-green btn-sm" onclick="resolveMemoryNow(this)">③ 模拟“不头疼了”自动删记忆</button>
+      </div>
+      <div class="mini-box" id="short-mem-box">正在读取短期/长期记忆状态...</div>
+    </div>
+
+    <!-- Step 5: 主动健康关怀 + 吃药打卡闭环 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="step-title">
+          <span class="step-num teal">Step 5</span>
+          <span>🤖 AI 主动关怀 & 用药提醒打卡闭环</span>
+        </div>
+      </div>
+      <div class="judge-tip">💡 看点：无需人先唤醒，小灵按场景主动开口（晨间天气新闻 / 久坐聊天 / AI 防复读巡检 / 吃药提醒+语音打卡）。</div>
+      <div class="row" style="margin-bottom:9px;">
+        <button class="btn btn-primary btn-sm" onclick="triggerProactiveNow('morning_briefing', this)">☀️ 播晨间简报</button>
+        <button class="btn btn-teal btn-sm" onclick="triggerProactiveNow('sedentary_companion', this)">🪑 播久坐破冰</button>
+        <button class="btn btn-outline btn-sm" onclick="triggerProactiveNow('ai_autonomous_scan', this)">🤖 跑 AI 自主巡检</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-amber btn-sm" onclick="triggerMedicationNow(this)">💊 立刻触发吃药提醒（弹药丸图标）</button>
+        <button class="btn btn-green btn-sm" onclick="ackMedicationNow(this)">✅ 模拟“我吃过药了”完成打卡</button>
+      </div>
+      <div class="mini-box" id="med-status-box">正在读取今日提醒打卡状态...</div>
+    </div>
+
+    <!-- Step 6: QRing 真机指环 + RASC 2.0 确定性安全护栏 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="step-title">
+          <span class="step-num">Step 6</span>
+          <span>💍 智能指环真机采集 & RASC 2.0 安全护栏</span>
+        </div>
+      </div>
+      <div class="judge-tip">💡 看点：ESP32-C3 桥接 QRing 智能指环真机采心率血氧；演示体征偏高时 RASC 规则引擎自动亮黄灯劝阻并限制热敷。</div>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn btn-primary btn-sm" onclick="qringAction('measure_now', this)">💍 真机立刻测心率血氧</button>
+        <button class="btn btn-outline btn-sm" onclick="qringAction('history_sync', this)">🔄 拉取指环 24h 缓存</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-amber btn-sm" onclick="qringAction('simulate_yellow', this)">🟡 模拟心率 118（黄灯预警）</button>
+        <button class="btn btn-green btn-sm" onclick="qringAction('simulate_green', this)">🟢 恢复模拟绿灯（76 / 98%）</button>
+      </div>
+      <div class="mini-box" id="vitals-status-box">正在读取 ESP32-C3 与指环状态...</div>
+    </div>
+
+  </div>
+
+  <!-- Step 7: 压轴红警 SOS 呼救与解除（通栏大卡片） -->
+  <div class="card" style="border-color:#fecaca;background:linear-gradient(180deg,#ffffff 0%,#fff8f8 100%);">
+    <div class="card-head">
+      <div class="step-title">
+        <span class="step-num red">Step 7 压轴</span>
+        <span>🚨 红警 SOS 紧急呼救 & 10 秒防误触语音解除</span>
+      </div>
+      <span class="pill" id="sos-state-pill">当前安全待命</span>
+    </div>
+    <div class="judge-tip">💡 看点：指环连点三下或点击下方红钮 → 屏幕瞬间切换红警 SOS 动画 + 语音播报 10 秒防误触倒计时 → 点绿钮或直接说“取消”立刻恢复暖白守候。</div>
+    <div class="row">
+      <button class="btn btn-red btn-lg" onclick="toggleSos(true, this)">🚨 一键触发红警 SOS 呼救</button>
+      <button class="btn btn-green btn-lg" onclick="toggleSos(false, this)">✅ 一键解除红警 · 恢复暖白安全态</button>
+    </div>
+    <div class="log-strip" id="action-log">🧭 导演台就绪：点击任意按钮即可实时驱动 ESP32-S3 / ESP32-C3 与语音服务。</div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const IS_EMBED = new URLSearchParams(location.search).get('embed') === '1';
+if (IS_EMBED) {
+  document.body.classList.add('embed');
+  document.getElementById('top-header').style.display = 'none';
+  document.getElementById('embed-prepare-btn').style.display = 'inline-flex';
+  document.getElementById('embed-stop-btn').style.display = 'inline-flex';
+  if (window.frameElement) {
+    const syncH = () => {
+      window.frameElement.style.height = Math.max(900, document.documentElement.scrollHeight + 28) + 'px';
+    };
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncH).observe(document.body);
+    window.addEventListener('load', syncH);
+    setTimeout(syncH, 400);
+  }
+}
+
+const EMOTIONS = [
+  { id: 'neutral',     icon: '🙂', label: '待机自然' },
+  { id: 'happy',       icon: '😊', label: '开心笑眼' },
+  { id: 'laughing',    icon: '😆', label: '捧腹大笑' },
+  { id: 'loving',      icon: '🥰', label: '爱心宠溺' },
+  { id: 'winking',     icon: '😉', label: '俏皮眨眼' },
+  { id: 'kissy',       icon: '😘', label: '害羞飞吻' },
+  { id: 'surprised',   icon: '😲', label: '惊讶瞪眼' },
+  { id: 'thinking',    icon: '🤔', label: '认真思考' },
+  { id: 'confused',    icon: '😕', label: '疑惑歪头' },
+  { id: 'embarrassed', icon: '😳', label: '害羞脸红' },
+  { id: 'sad',         icon: '😢', label: '委屈难过' },
+  { id: 'crying',      icon: '😭', label: '泪眼汪汪' },
+  { id: 'angry',       icon: '😠', label: '生气皱眉' },
+  { id: 'cool',        icon: '😎', label: '墨镜酷帅' },
+  { id: 'sleepy',      icon: '😴', label: '犯困打盹' },
+  { id: 'greeting',    icon: '👋', label: '迎宾招呼' },
+  { id: 'music',       icon: '🎧', label: '霓虹频谱' },
+  { id: 'medicine',    icon: '💊', label: '吃药提醒' },
+  { id: 'searching',   icon: '🔍', label: '联网检索' },
+  { id: 'sos',         icon: '🚨', label: '红警SOS', danger: true },
+];
+
+const PRESET_SPEECH = {
+  welcome: {
+    emotion: 'greeting',
+    text: '各位评委老师好！我是灵枢智护桌面康养伴侣小灵，30帧活物表情、毫米波雷达、智能指环和全本地记忆引擎已经全部就绪，请老师们检阅！'
+  },
+  arch: {
+    emotion: 'cool',
+    text: '我搭载了硬件全双工回声消除、24G毫米波人体雷达、智能指环微网关和双层记忆主动关怀引擎，所有私密健康数据全部留在家里本地，断网也能守住安全底线！'
+  },
+  thanks: {
+    emotion: 'loving',
+    text: '感谢各位评委老师的耐心聆听与指导！灵枢智护，愿用有温度的科技守护每一位长辈的居家平安，祝各位老师身体健康、工作顺心！'
+  }
+};
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._demoToastTimer);
+  window._demoToastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function logAction(msg) {
+  const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  document.getElementById('action-log').textContent = `[${now}] ${msg}`;
+}
+
+async function demoApi(url, payload = null) {
+  const opts = payload !== null
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+    : { method: 'GET' };
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+async function runBtn(btn, fn) {
+  if (btn) btn.disabled = true;
+  try {
+    return await fn();
+  } catch (e) {
+    toast('❌ ' + e.message);
+    logAction('操作失败：' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderEmotionGrid() {
+  const grid = document.getElementById('emo-grid');
+  grid.innerHTML = EMOTIONS.map(e => `
+    <button class="emo-btn ${e.danger ? 'danger' : ''}" data-emo="${e.id}" onclick="pushEmotion('${e.id}', '${e.label}', this)">
+      <span class="emo-icon">${e.icon}</span>
+      <span class="emo-label">${e.label}</span>
+    </button>
+  `).join('');
+}
+
+async function pushEmotion(emo, label, btn) {
+  document.querySelectorAll('.emo-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  await runBtn(btn, async () => {
+    const res = await demoApi('/api/demo/emotion', {
+      emotion: emo,
+      halo_mode: emo === 'sos' ? 'red_flash' : 'warm_white',
+      subtitle: ''
+    });
+    const way = res.pushed_ws > 0 ? 'WS 实时直推' : (res.woke_udp ? 'UDP 毫秒唤醒切屏' : '已下发');
+    toast(`🎭 已切屏「${label}」(${way})`);
+    logAction(`已推送 30FPS 表情「${label} (${emo})」→ ${way}`);
+  });
+}
+
+async function speakPreset(key, btn) {
+  const item = PRESET_SPEECH[key];
+  if (!item) return;
+  document.getElementById('custom-speak-text').value = item.text;
+  document.getElementById('custom-speak-emo').value = item.emotion;
+  await speakCustom(btn);
+}
+
+async function speakCustom(btn) {
+  const text = document.getElementById('custom-speak-text').value.trim();
+  const emotion = document.getElementById('custom-speak-emo').value;
+  if (!text) return toast('请先输入想让小灵说的话');
+  await runBtn(btn, async () => {
+    toast('🗣️ 正在发送给小灵播报...');
+    const res = await demoApi('/api/demo/speak', { text, emotion, halo_mode: 'warm_white' });
+    toast(`✅ 小灵已开始播报 (${res.delivery_status || 'ok'})`);
+    logAction(`自定义开口 [${emotion}] (${res.delivery_status})：${text.slice(0, 42)}`);
+  });
+}
+
+async function setDdsd(mode, btn) {
+  await runBtn(btn, async () => {
+    await demoApi('/api/demo/ddsd', { ddsd_mode: mode });
+    const names = { off: '关闭（全响应）', standard: '标准（推荐）', strict: '严格（嘈杂展台）' };
+    toast(`🛡️ 防插嘴已切换：${names[mode] || mode}`);
+    logAction(`防插嘴 (DDSD) 已热切换为：${names[mode] || mode}`);
+    await refreshReadiness(false);
+  });
+}
+
+async function switchVoice(query, btn) {
+  const speakSample = document.getElementById('voice-auto-speak').checked;
+  await runBtn(btn, async () => {
+    toast(`🎙️ 正在热切声线「${query}」...`);
+    const res = await demoApi('/api/demo/voice_sample', { voice_query: query, speak_sample: speakSample });
+    const vname = res.voice?.name || query;
+    toast(`✅ 已切换：${vname}${speakSample ? '（正在试说）' : ''}`);
+    logAction(`声线热切换 → ${vname}，试音=${res.speak_status || '已跳过'}`);
+    await refreshReadiness(false);
+  });
+}
+
+function pickSong(name) {
+  document.getElementById('song-name-input').value = name;
+}
+
+async function playMusicNow(btn) {
+  const song = document.getElementById('song-name-input').value.trim() || 'random';
+  await runBtn(btn, async () => {
+    toast(`🎵 正在零落盘检索并直推《${song}》...`);
+    const res = await demoApi('/api/demo/music', { action: 'play', song_name: song });
+    if (res.ok === false) throw new Error(res.error || '播放失败');
+    toast(`🎶 开始播放《${song}》！屏幕已切霓虹耳机频谱`);
+    logAction(`在线点歌成功：《${song}》 → ${res.detail || 'streaming'}`);
+  });
+}
+
+async function stopMusicNow(btn) {
+  await runBtn(btn, async () => {
+    const res = await demoApi('/api/demo/music', { action: 'stop', song_name: '' });
+    if (res.ok === false) throw new Error(res.error || '当前无连接可停止');
+    toast('⏹ 已毫秒级停止音乐，表情回归待机');
+    logAction('已发送音乐急停指令，屏幕已恢复待机');
+  });
+}
+
+async function prepareDemo(btn) {
+  await runBtn(btn, async () => {
+    const res = await demoApi('/api/demo/prepare', {});
+    toast('✅ ' + (res.message || '演练环境已复位'));
+    logAction(res.message || '演练环境已复位');
+    await refreshReadiness(false);
+  });
+}
+
+async function followupMemoryNow(btn) {
+  await runBtn(btn, async () => {
+    toast('🧠 正在触发短期头疼记忆主动随访...');
+    const res = await demoApi('/api/demo/memory_followup_now', {});
+    toast(`✅ 已主动随访 (${res.delivery_status || 'ok'})`);
+    logAction(`主动随访播报：${(res.speech || '').slice(0, 48)}`);
+    await refreshReadiness(false);
+  });
+}
+
+async function resolveMemoryNow(btn) {
+  await runBtn(btn, async () => {
+    const res = await demoApi('/api/demo/memory_resolve', { keyword: '头疼', speak_confirm: true });
+    toast(res.count > 0 ? `🗑️ 已自动删除 ${res.count} 条短期头疼记忆！长期档案保留` : 'ℹ️ 当前没有待销项的短期头疼记忆');
+    logAction(`短期记忆销项完成：删除 ${res.count} 条，语音反馈=${res.speak_status || '-'}`);
+    await refreshReadiness(false);
+  });
+}
+
+async function triggerProactiveNow(kind, btn) {
+  const labelMap = { morning_briefing: '晨间简报', sedentary_companion: '久坐破冰', ai_autonomous_scan: 'AI 自主巡检' };
+  await runBtn(btn, async () => {
+    toast(`🤖 正在生成并播报「${labelMap[kind]}」...`);
+    const res = await demoApi('/api/demo/proactive_now', { kind });
+    if (res.spoken) {
+      toast(`✅ 「${labelMap[kind]}」已开口播报 (${res.delivery_status || 'ok'})`);
+      logAction(`${labelMap[kind]} [${res.topic || ''}]：${(res.speech || '').slice(0, 50)}`);
+    } else {
+      toast(`ℹ️ ${labelMap[kind]} 完成：${res.reason || res.skipped || '暂无新内容'}`);
+      logAction(`${labelMap[kind]} 未播报：${res.reason || res.skipped || 'skipped'}`);
+    }
+  });
+}
+
+async function triggerMedicationNow(btn) {
+  await runBtn(btn, async () => {
+    toast('💊 正在触发到点吃药提醒...');
+    const res = await demoApi('/api/demo/medication_now', {});
+    toast(`💊 吃药提醒已播报（${res.reminder?.title || '吃降压药'}）`);
+    logAction(`已触发吃药提醒：${res.speech || ''}`);
+    await refreshReadiness(false);
+  });
+}
+
+async function ackMedicationNow(btn) {
+  await runBtn(btn, async () => {
+    const res = await demoApi('/api/demo/medication_ack', {});
+    if (!res.ok) {
+      toast('ℹ️ ' + (res.message || '今日提醒均已打卡'));
+    } else {
+      toast(`✅ 「${res.reminder?.title || '用药'}」打卡成功！`);
+      logAction(`吃药打卡完成：${res.reminder?.title || ''}，今日依从率=${res.adherence?.acked_today || 0}/${res.adherence?.total_due_today || 0}`);
+    }
+    await refreshReadiness(false);
+  });
+}
+
+async function qringAction(action, btn) {
+  const labels = {
+    measure_now: '下发真机指环采样指令',
+    history_sync: '拉取指环 24h 离线缓存',
+    simulate_yellow: '模拟心率 118 黄灯预警',
+    simulate_green: '恢复模拟绿灯正常态'
+  };
+  await runBtn(btn, async () => {
+    toast(`💍 正在执行：${labels[action]}...`);
+    const res = await demoApi('/api/demo/qring_action', { action });
+    if (res.ok === false) throw new Error(res.error || res.result?.error || '操作未成功');
+    toast(`✅ ${labels[action]}完成`);
+    logAction(`指环/RASC 操作完成：${labels[action]}`);
+    await refreshReadiness(false);
+  });
+}
+
+async function toggleSos(active, btn) {
+  await runBtn(btn, async () => {
+    const res = await demoApi('/api/demo/sos_toggle', { active });
+    if (active) {
+      toast('🚨 红警 SOS 呼救已触发！（屏幕闪红 + 语音 10 秒倒计时）');
+      logAction(`红警 SOS 已触发 (${res.delivery_status || 'ok'})`);
+    } else {
+      toast('✅ 红警已解除，小灵已恢复暖白安全守候态');
+      logAction(`红警 SOS 已解除 (${res.delivery_status || 'ok'})`);
+    }
+    await refreshReadiness(false);
+  });
+}
+
+function copyLanUrl() {
+  const url = document.getElementById('lan-url-text').textContent;
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(url).then(() => toast('📱 已复制手机遥控网址：' + url));
+  } else {
+    toast('手机浏览器直接打开：' + url);
+  }
+}
+
+async function refreshReadiness(showToast = false) {
+  try {
+    const d = await demoApi('/api/demo/readiness');
+    const pills = [];
+    pills.push(d.s3_ws_online
+      ? `<span class="pill green">🟢 S3 语音在线 (${d.s3_devices.length})</span>`
+      : `<span class="pill yellow">⚪ S3 待命（点按钮自动 UDP 唤醒）</span>`);
+    pills.push(d.radar_online
+      ? `<span class="pill green">🟢 雷达 ${d.radar_presence ? '有人 ' + d.radar_dist_cm + 'cm' : '无人'}</span>`
+      : `<span class="pill">⚪ 雷达待接</span>`);
+    pills.push(d.c3_online && d.ring_connected
+      ? `<span class="pill green">🟢 指环在线 · 电量${d.ring_battery ?? '--'}% · 心率${d.ring_hr ?? '--'}</span>`
+      : (d.c3_online ? `<span class="pill yellow">🟡 C3在线 · 指环重连中</span>` : `<span class="pill">⚪ C3未上报</span>`));
+    pills.push(d.online_music_enabled
+      ? `<span class="pill green">🎵 零落盘在线音源 + ${d.local_music_count}首保底</span>`
+      : `<span class="pill yellow">🎵 本地保底 ${d.local_music_count}首</span>`);
+    pills.push(`<span class="pill blue">🎙️ ${esc(d.active_voice)}</span>`);
+    if (d.sos_active) {
+      pills.push(`<span class="pill red">🚨 红警 SOS 激活中</span>`);
+    }
+    document.getElementById('readiness-pills').innerHTML = pills.join('');
+
+    // 手机无线遥控地址
+    if (d.lan_demo_url && !d.lan_demo_url.includes('127.0.0.1')) {
+      document.getElementById('lan-url-box').style.display = 'inline-flex';
+      document.getElementById('lan-url-text').textContent = d.lan_demo_url;
+    }
+
+    // 高亮当前 DDSD 档位
+    document.querySelectorAll('#ddsd-btns button').forEach(b => {
+      b.classList.toggle('active', b.dataset.ddsd === d.ddsd_mode);
+    });
+    // 高亮当前音色
+    document.querySelectorAll('#voice-chips button').forEach(b => {
+      b.classList.toggle('active', b.dataset.vid === d.active_voice_id);
+    });
+
+    // 短期/长期记忆预览
+    const sm = d.short_memories || [];
+    const smHtml = sm.length
+      ? sm.map(m => `<span class="mem-tag">⏱ 短期：${esc(m.content)}</span>`).join('')
+      : `<span class="mem-tag ok">✨ 当前无未销项短期不适记忆（点①可一键补种）</span>`;
+    document.getElementById('short-mem-box').innerHTML =
+      `${smHtml}<div style="margin-top:5px;color:#64748b;">📌 长期档案已稳妥保留：<b>${d.long_memory_count || 0} 条</b></div>`;
+
+    // 吃药提醒状态
+    const meds = (d.reminders || []).filter(r => r.category === 'medication');
+    if (meds.length) {
+      document.getElementById('med-status-box').innerHTML = meds.map(r =>
+        `<div>${r.acked_today ? '✅' : '⏰'} <b>${esc(r.title)}</b> (${esc(r.remind_time)}) — ${r.acked_today ? '<span style="color:#16a34a;font-weight:700;">今日已打卡</span>' : '<span style="color:#d97706;font-weight:700;">待吃药打卡</span>'}</div>`
+      ).join('');
+    } else {
+      document.getElementById('med-status-box').innerHTML = '暂无吃药提醒，点击「💊 立刻触发吃药提醒」会自动创建并立刻播报。';
+    }
+
+    // 指环与演示 RASC 状态
+    document.getElementById('vitals-status-box').innerHTML =
+      `真机 C3 (${esc(d.c3_ip || '等待上报')})：心率 <b>${d.ring_hr ?? '--'}</b> bpm · 血氧 <b>${d.ring_spo2 ?? '--'}</b>% · RASC <b>${esc(d.rasc_level)}</b><br>` +
+      `沙箱演练区：心率 <b>${d.demo_hr ?? '--'}</b> bpm · 血氧 <b>${d.demo_spo2 ?? '--'}</b>% · 安全等级 <b>${esc(d.demo_rasc_level)}</b>`;
+
+    // SOS 徽章
+    const sosPill = document.getElementById('sos-state-pill');
+    if (d.sos_active) {
+      sosPill.className = 'pill red';
+      sosPill.textContent = '🚨 红警 SOS 进行中';
+    } else {
+      sosPill.className = 'pill green';
+      sosPill.textContent = '🟢 当前安全待命（暖白）';
+    }
+
+    if (showToast) toast('✅ 状态已刷新');
+  } catch (e) {
+    if (showToast) toast('刷新失败：' + e.message);
+  }
+}
+
+renderEmotionGrid();
+refreshReadiness(false);
+setInterval(() => refreshReadiness(false), 3500);
+</script>
+</body>
+</html>
